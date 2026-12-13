@@ -212,6 +212,29 @@ told to run `echo transcript-probe` and finish with the summary `done`; it reach
   clean slate. `10-task-transcript.sh` removes the record before making the profile and after
   deleting it.
 
+## 11. How do `hermes cron` commands behave for script-only jobs?
+
+Checked by hand on 2026-12-13 while planning cron automations (image v1.0.3), then relied on by
+the plugin's `board.py` and confirmed by `rig/e2e/07-cron.sh` (see "End-to-end: cron
+automations").
+
+- `hermes cron create --name N --no-agent --script S --timezone UTC --deliver local -- "<schedule>"`
+  prints `Created job: <12 hex digits>` as its first line and exits 0.
+- On failure it exits 1 and prints `Failed to create job: …` on **stdout**, not stderr. Seen for
+  an out-of-range expression (`61 9 * * 1`), a missing script file, and every `@` descriptor
+  (`@daily`, `@every 1h`).
+- Accepted schedules: five-field cron expressions, and intervals `every <n>m`, `every <n>h`,
+  `every <n>d`. Rejected: seconds (`every 30s`) and compound durations (`1h30m`). So the plugin
+  translates `@hourly`, `@daily` and the other descriptors to cron expressions and `@every <n>m|h|d`
+  to `every <n>m|h|d`, and schedules nothing for the rest.
+- Job names are not unique: creating the same name twice makes two jobs. Names may contain dots.
+- `hermes cron list --all` has no `--json`. Each job is a line `  <id> [<state>]` followed by
+  indented lines including `    Name:      <name>`. With no jobs it prints
+  `No scheduled jobs in profile 'default'.`
+- `hermes cron remove <id>` exits 0; for an unknown id it exits 1.
+- `hermes kanban create --model M` is accepted, and `hermes kanban show --json` then has
+  `"model_override": "M"` on the task.
+
 ## Other notes for the next plan
 
 - In v1.0.3, unattended approvals are `approvals.unattended_mode`, `cron_mode` and
@@ -374,3 +397,37 @@ The earlier scripts, run once each straight after, with no scorers in their fact
 Nothing had to be fixed: no plugin code changed in this task, and `plugin.log` gained no entries
 during these runs. Afterwards `hermes factory list` printed `No factories applied.` and no `of-`
 profile was left.
+
+## End-to-end: cron automations
+
+Date: 2026-12-13. Same image and model, plugin `open-factory 0.4.0` (commit `7355a85`). The
+plugin is bind-mounted read-only into the container, but the gateway that runs cron jobs and the
+task hooks had been started before the cron commits, so `docker compose restart hermes` came
+first. The factory is `factories/local/cron-demo`: one worker, `clerk` (`workerRole: foreman`),
+and one automation, `tick`, with one schedule trigger `weekly` (`0 9 * * 1`) and the body "Reply
+with the single word: tock. Then finish the task."
+
+`sh rig/e2e/07-cron.sh` passed. It applied a copy in `/tmp/cron-demo` with the schedule
+`58 22 * * *`:
+
+- `apply` printed `Scheduled of-cron-demo.tick.weekly (58 22 * * *, UTC) for automation 'tick'.`
+  and `hermes cron list` showed job `f32e84a71724 [active]`, `Name: of-cron-demo.tick.weekly`,
+  `Script: of-cron-demo.tick.sh`, `Mode: no-agent`, `Timezone: UTC`,
+  `Next run: 2026-12-13T22:58:00+00:00`.
+- The job started run `r49deedf1` (`Automation: tick`) 28 s after the scheduled minute (the time
+  between Hermes's dispatch and the run's `created_at`; not broken down further).
+- `hermes factory run cron-demo --automation tick`, run straight away, printed
+  `Skipped: run r49deedf1 started by automation 'tick' is still running.` and exited 0.
+- The run took 19 s from start to `done`, with 0 requeues; the whole script took 129 s.
+- After `hermes factory remove cron-demo --force` (`Removed cron-demo.`), `hermes cron list
+  --all` showed no `of-cron-demo.` job and `/opt/data/scripts` held no `of-cron-demo.*.sh`.
+
+The first attempt failed before `apply`, from a bug in the script itself (it checked the
+rewritten schedule with a regular-expression `grep`, in which `* * *` does not match itself); it
+now uses `grep -F`. Nothing in the plugin changed, and `plugin.log` gained no entries.
+
+Afterwards `sh rig/checks/05-cron-script.sh` printed `open-factory 0.4.0` and `RESULT: yes`, and
+`sh rig/e2e/01-linear.sh` passed (`rebdbd0c3`, 52 s, 0 requeues). `hermes factory list` then
+printed `No factories applied.` and `hermes cron list --all` printed
+`No scheduled jobs in profile 'default'.` The per-run model (`kanban create --model`) was not
+exercised: every model maps to the one local model here, so the plugin never passes it.

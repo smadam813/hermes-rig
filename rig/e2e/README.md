@@ -2,7 +2,8 @@
 
 Each script applies a factory, starts a run against the local model, follows it to the end and
 checks the result. Results are in `docs/rig-findings.md` under "End-to-end: workers and
-blueprints" and "End-to-end: scorers". Run one from the repository root with the stack up, one at a time:
+blueprints", "End-to-end: scorers" and "End-to-end: cron automations". Run one from the
+repository root with the stack up, one at a time:
 
 ```bash
 docker compose up -d && sh rig/e2e/01-linear.sh
@@ -22,6 +23,7 @@ set `TIMEOUT=<seconds>` to wait longer for each status (default 1200).
 | `04-multi-worker.sh` | `product-change-implementation` against the scratch repository; answers up to 6 gates with `Approved. Proceed.` | two or more profiles had a task; the run is `done`, or `paused` after repeated missing `factory_advance` calls; the worktree is on branch `factory/<run>` |
 | `05-spawn.sh` | `factories/local/spawn-demo`: the foreman spawns `helper` | a `helper` task is `done` and the run is `done` |
 | `06-scorers.sh` | `factories/local/scored-demo` (one stage, four scorers) with a one-line question; waits up to 600 s after `done` for the scores, then runs `hermes factory score <run>` | the run is `done`; `By Worker`, `By Stage` and `Whole Run` are scored `good` or `poor` with a reason and `Never Sampled` (`samplingRate: 0`) is not sampled; after `score` (exit 0) `Never Sampled` is scored too |
+| `07-cron.sh` | a copy of `factories/local/cron-demo` in `/tmp`, its schedule set to the minute two minutes ahead (UTC); waits up to 300 s for the cron job to start a run, then fires `hermes factory run cron-demo --automation tick` by hand | apply prints `Scheduled of-cron-demo.tick.weekly` and `hermes cron list` shows it; the job starts a run with automation `tick`; the hand firing prints `Skipped: run <that run>`; the run is `done`; after `remove` no `of-cron-demo.` job or script is left |
 
 `KEEP=1 STOP_AT_GATE=1 sh rig/e2e/02-human-gate.sh` stops with the run waiting at its gate, so you
 can answer it from the web UI (comment on the blocked task, then unblock it). Afterwards remove

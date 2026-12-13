@@ -207,6 +207,45 @@ when nothing of that run is left failed or pending, 1 otherwise.
 Removing a factory before its scores are made loses them: the conversations go with the worker
 profiles. Check that `hermes factory scores <factory>` shows nothing pending first.
 
+## Scheduled runs
+
+A factory's schedule automations start runs on their own. `apply` makes one Hermes cron job for
+each `provider: schedule` trigger of an automation that has a body and is not `enabled: false`,
+and prints `Scheduled <job> (<schedule>, UTC) for automation '<automation>'.` for each. Other triggers
+(GitHub, Slack, webhooks) get no job; validate lists them under "Not enforced".
+
+- **Job names** are `of-<factory>.<automation>`, with `.<schedule name>` added when the trigger's
+  schedule has a `name` (all as slugs), for example `of-cron-demo.tick.weekly`. Each job runs a
+  script `/opt/data/scripts/of-<factory>.<automation>.sh` with no model call.
+- **Schedules are UTC.** Five-field cron expressions are used as written; `@hourly`, `@daily`,
+  `@weekly` and the other descriptors are translated to cron expressions, and `@every <n>m|h|d` to
+  Hermes's `every <n>m|h|d`. A schedule Hermes cannot express (`@every 90s`, `@every 1h30m`) gets
+  no job and a "Not enforced" warning.
+- **Re-applying** replaces the factory's jobs: every job whose name starts with
+  `of-<factory>.` is removed, then the wanted ones are created, so an `@every` interval starts
+  counting again.
+- **Fire one by hand** with `hermes factory run <factory> --automation <name>`, which is what the
+  job's script runs. The run's request is the automation's body, read from the applied factory.
+- **One open run per automation.** While the last run an automation started is `running`,
+  `waiting` or `paused`, a firing starts nothing: it prints
+  `Skipped: run <run> started by automation '<name>' is still <status>.` and exits 0.
+- **See the jobs** with `hermes cron list` (`--all` includes disabled and completed jobs).
+  `hermes factory status <run>` shows `Automation: <name>` for a run an automation started, and
+  `status --json` has `automation` on every run.
+- **remove** deletes the factory's jobs and scripts.
+
+An automation's `model` is passed to the board (`hermes kanban create --model`) for the target
+worker's tasks only when it differs from the model that worker's profile already uses. This rig
+maps every model to the one local model, so that has never happened here: it is covered by unit
+tests only, not end to end.
+
+```bash
+hermes factory apply /factories/local/cron-demo --allow-unenforced   # job of-cron-demo.tick.weekly, Mondays 09:00 UTC
+hermes cron list
+hermes factory run cron-demo --automation tick
+hermes factory remove cron-demo
+```
+
 ## What the container can and cannot reach
 
 - **Can:** the model server on the Mac (port 8000 only) and the public internet.

@@ -1,0 +1,6 @@
+schemaVersion: '0.1'
+name: cron-demo
+description: One clerk and one weekly schedule automation that asks it for a one-word reply.
+repositories: []
+workerDefaults:
+  model: auto
