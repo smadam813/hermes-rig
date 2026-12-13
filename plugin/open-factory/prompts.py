@@ -65,3 +65,71 @@ def task_body(*, run, factory_name: str, kind: str, stage: Stage | None, options
     if kind != "single":
         out += _history(history)
     return "\n".join(out).rstrip() + "\n"
+
+
+# --- Text the factory tools return to a worker -----------------------------------------------
+
+REQUEUE_NOTE = ("The previous attempt ended without calling factory_advance. "
+                "Do the work, then call factory_advance before you complete the task.")
+NOT_DRIVER_NOTE = "the scope's driving worker chooses the next stage"
+
+
+def _targets(legal: list[str]) -> str:
+    return ", ".join(f"`{t}`" for t in legal) or "none"
+
+
+def rejection(code: str, **detail) -> dict:
+    """A tool call that changed nothing: `code` and one sentence telling the worker what to do."""
+    messages = {
+        "not_in_run": "This task is not part of a factory run; ignore the factory tools and do the task as written.",
+        "wrong_worker": "This task belongs to another worker; do not call the factory tools for it.",
+        "run_not_active": f"The run is {detail.get('status')}; stop work on this task now.",
+        "not_current": "This task is no longer the run's current work; stop work on it now.",
+        "no_blueprint": "This factory has no blueprint, so there is no stage to advance; do the request, "
+                        "then call kanban_complete with a summary.",
+        "outputs_required": f"Stage `{detail.get('stage')}` declares outputs ({detail.get('expected')}); "
+                            "call factory_advance again with outputs filled in.",
+        "to_required": "You choose the next stage; call factory_advance again with `to` set to one of: "
+                       f"{_targets(detail.get('legal', []))}.",
+        "illegal_to": f"`{detail.get('to')}` is not a legal next stage; call factory_advance again with `to` "
+                      f"set to one of: {_targets(detail.get('legal', []))}.",
+    }
+    return {"result": "rejected", "error": code, "message": messages[code]}
+
+
+def work_instructions(*, you_choose_next: bool, outputs_expected: bool) -> str:
+    what = "with `outputs` (what you produced, as text)" if outputs_expected else \
+        "with `outputs` (a short account of what you did)"
+    if you_choose_next:
+        return (f"Do the work the stage prompt asks for. When it is done, call factory_advance {what}, `to` set "
+                "to one of the stages under `next`, and `reason` saying why. Do not complete the task on the "
+                "board until factory_advance tells you to.")
+    return (f"Do the work the stage prompt asks for. When it is done, call factory_advance {what}; the scope's "
+            "driving worker chooses the next stage, so leave `to` out. Do not complete the task on the board "
+            "until factory_advance tells you to.")
+
+
+def route_instructions() -> str:
+    return ("Read what has happened so far and choose the next stage: call factory_advance with `to` set to one "
+            "of the stages under `next` and `reason` saying why. Do no other work in this task.")
+
+
+def single_instructions() -> str:
+    return "Do what the request asks. When it is done, call kanban_complete with a summary of what you did."
+
+
+def complete_instructions(final: bool) -> str:
+    if final:
+        return run_complete_instructions()
+    return ("Your part of this task is recorded. Call kanban_complete now with a one-line summary of what you "
+            "did, then stop.")
+
+
+def handoff_instructions(next_worker: str) -> str:
+    return (f"Recorded. The next step belongs to worker `{next_worker}`. Call kanban_complete now with a "
+            "one-line summary of what you did, then stop.")
+
+
+def run_complete_instructions() -> str:
+    return ("Recorded: the run has reached its end. Call kanban_complete now with the final outputs as the "
+            "summary, then stop.")
