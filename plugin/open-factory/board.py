@@ -66,10 +66,11 @@ class Board:
 
     def create_task(self, board: str, *, title: str, body: str, assignee: str, workdir: str,
                     key: str, parent: "str | None" = None) -> str:
-        args = ["create", title, "--body-file", "-", "--assignee", assignee, "--workspace", f"dir:{workdir}",
+        args = ["create", "--body-file", "-", "--assignee", assignee, "--workspace", f"dir:{workdir}",
                 "--idempotency-key", key, "--created-by", ACTOR, "--json"]
         if parent is not None:
             args += ["--parent", parent]
+        args += ["--", title]   # free text last, after `--`: a title like `-y` is not an option
         out = self._kanban(board, *args, stdin=body)
         try:
             return str(json.loads(out)["id"])
@@ -89,10 +90,10 @@ class Board:
             raise BoardError(f"`hermes kanban show` printed unexpected output: {out[-300:]}") from exc
 
     def comment(self, board: str, task_id: str, text: str) -> None:
-        self._kanban(board, "comment", task_id, "--author", ACTOR, text)
+        self._kanban(board, "comment", task_id, "--author", ACTOR, "--", text)
 
     def block(self, board: str, task_id: str, reason: str) -> None:
-        self._kanban(board, "block", task_id, "--kind", "needs_input", reason)
+        self._kanban(board, "block", task_id, "--kind", "needs_input", "--", reason)
 
     def unblock(self, board: str, task_id: str) -> None:
         self._kanban(board, "unblock", task_id)

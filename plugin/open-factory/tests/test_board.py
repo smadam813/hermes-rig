@@ -22,15 +22,15 @@ class BoardCommands(unittest.TestCase):
                                      workdir="/work/x", key="k1")
         self.assertEqual(tid, "t_ab12")
         argv, stdin = run.calls[0]
-        self.assertEqual(argv, ["hermes", "kanban", "--board", "of-demo", "create", "T", "--body-file", "-",
+        self.assertEqual(argv, ["hermes", "kanban", "--board", "of-demo", "create", "--body-file", "-",
                                 "--assignee", "of-demo-w", "--workspace", "dir:/work/x",
-                                "--idempotency-key", "k1", "--created-by", "open-factory", "--json"])
+                                "--idempotency-key", "k1", "--created-by", "open-factory", "--json", "--", "T"])
         self.assertEqual(stdin, "the body")
 
     def test_create_task_with_parent(self):
         run = Recorder((0, '{"id": "t2"}', ""))
         Board(run).create_task("b", title="T", body="", assignee="a", workdir="/w", key="k", parent="t1")
-        self.assertEqual(run.calls[0][0][-2:], ["--parent", "t1"])
+        self.assertEqual(run.calls[0][0][-4:], ["--parent", "t1", "--", "T"])
 
     def test_show_parses_task(self):
         shown = {"task": {"id": "t1", "status": "blocked", "assignee": "of-demo-w"},
@@ -53,14 +53,22 @@ class BoardCommands(unittest.TestCase):
         b.remove_board("b")
         b.delete_profile("of-demo-w")
         self.assertEqual([c[0] for c in run.calls], [
-            ["hermes", "kanban", "--board", "b", "comment", "t1", "--author", "open-factory", "hello"],
-            ["hermes", "kanban", "--board", "b", "block", "t1", "--kind", "needs_input", "why"],
+            ["hermes", "kanban", "--board", "b", "comment", "t1", "--author", "open-factory", "--", "hello"],
+            ["hermes", "kanban", "--board", "b", "block", "t1", "--kind", "needs_input", "--", "why"],
             ["hermes", "kanban", "--board", "b", "unblock", "t1"],
             ["hermes", "kanban", "--board", "b", "archive", "t1", "t2"],
             ["hermes", "kanban", "--board", "b", "link", "t1", "t2"],
             ["hermes", "kanban", "boards", "rm", "b"],
             ["hermes", "profile", "delete", "-y", "of-demo-w"],
         ])
+
+    def test_free_text_that_looks_like_an_option_follows_a_double_dash(self):
+        run = Recorder((0, '{"id": "t1"}', ""))
+        b = Board(run)
+        b.create_task("b", title="--force", body="", assignee="a", workdir="/w", key="k")
+        b.comment("b", "t1", "-y")
+        b.block("b", "t1", "--help")
+        self.assertEqual([c[0][-2:] for c in run.calls], [["--", "--force"], ["--", "-y"], ["--", "--help"]])
 
     def test_nonzero_exit_raises_with_stderr_tail(self):
         with self.assertRaises(BoardError) as ctx:
