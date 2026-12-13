@@ -180,11 +180,10 @@ class Runtime:
     def fire(self, factory: str, automation: str) -> str:
         """Start the run an automation asks for, unless a run it started is still open. Returns the run id."""
         compiled = self._compiled(factory)
+        if automation not in compiled.resolved.automations:
+            raise RunError("unknown_automation", f"Factory '{compiled.name}' has no automation '{automation}'.")
         try:
             launch = automations.launch(compiled, automation, self.settings)
-        except KeyError:
-            raise RunError("unknown_automation",
-                           f"Factory '{compiled.name}' has no automation '{automation}'.") from None
         except ValueError as exc:
             raise RunError("empty_automation", str(exc)) from None
         with self.store.read() as c:

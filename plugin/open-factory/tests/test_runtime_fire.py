@@ -109,6 +109,16 @@ class Fire(TmpDirMixin, unittest.TestCase):
         run_id = self.rt.fire("demo", "sweep")
         self.assertEqual(self.run_row(run_id)["automation"], "sweep")
 
+    def test_a_stray_key_error_is_not_reported_as_an_unknown_automation(self):
+        import automations
+        original = automations.launch
+        automations.launch = lambda *a, **k: {}["boom"]
+        try:
+            with self.assertRaises(KeyError):
+                self.rt.fire("demo", "sweep")
+        finally:
+            automations.launch = original
+
     def test_fire_unknown_automation_and_factory(self):
         with self.assertRaises(RunError) as caught:
             self.rt.fire("demo", "nope")

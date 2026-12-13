@@ -59,10 +59,13 @@ if [ "${KEEP:-}" != 1 ]; then
   case "$st" in done|cancelled|"") ;; *) h hermes factory cancel "$run" >/dev/null 2>&1 ;; esac
   say "hermes factory remove $F --force"
   h hermes factory remove "$F" --force || { echo "could not remove $F"; ok=0; }
-  left=$(h hermes cron list --all 2>&1 | grep -E "Name: +of-$F\.")
+  listing=$(h hermes cron list --all 2>&1) || { echo "hermes cron list --all failed after remove: $listing"; ok=0; }
+  printf '%s\n' "$listing" | grep -Eq "^No scheduled jobs|Name: " || { echo "unrecognised cron listing after remove: $listing"; ok=0; }
+  left=$(printf '%s\n' "$listing" | grep -E "Name: +of-$F\.")
   [ -z "$left" ] || { echo "jobs left after remove:"; echo "$left"; ok=0; }
-  scripts=$(h sh -c "ls /opt/data/scripts/of-$F.*.sh 2>/dev/null")
-  [ -z "$scripts" ] || { echo "scripts left after remove: $scripts"; ok=0; }
+  scripts=$(h sh -c "ls -1 /opt/data/scripts/ 2>&1") || { echo "could not list /opt/data/scripts: $scripts"; ok=0; }
+  left_scripts=$(printf '%s\n' "$scripts" | grep -E "^of-$F\..*\.sh$")
+  [ -z "$left_scripts" ] || { echo "scripts left after remove: $left_scripts"; ok=0; }
   [ "$ok" = 1 ] && echo "no of-$F. job or script left"
 fi
 h rm -rf "/tmp/$F"

@@ -215,8 +215,9 @@ told to run `echo transcript-probe` and finish with the summary `done`; it reach
 ## 11. How do `hermes cron` commands behave for script-only jobs?
 
 Checked by hand on 2026-12-13 while planning cron automations (image v1.0.3), then relied on by
-the plugin's `board.py` and confirmed by `rig/e2e/07-cron.sh` (see "End-to-end: cron
-automations").
+the plugin's `board.py`. `rig/e2e/07-cron.sh` confirmed only job creation, the list output, removal
+and the `of-<factory>.` name format (see "End-to-end: cron automations"); the rest of this section
+was checked by hand only.
 
 - `hermes cron create --name N --no-agent --script S --timezone UTC --deliver local -- "<schedule>"`
   prints `Created job: <12 hex digits>` as its first line and exits 0.
@@ -414,8 +415,9 @@ with the single word: tock. Then finish the task."
   and `hermes cron list` showed job `f32e84a71724 [active]`, `Name: of-cron-demo.tick.weekly`,
   `Script: of-cron-demo.tick.sh`, `Mode: no-agent`, `Timezone: UTC`,
   `Next run: 2026-12-13T22:58:00+00:00`.
-- The job started run `r49deedf1` (`Automation: tick`) 28 s after the scheduled minute (the time
-  between Hermes's dispatch and the run's `created_at`; not broken down further).
+- The job started run `r49deedf1` (`Automation: tick`) 28 s after the scheduled minute (measured from
+  the scheduled minute on the Mac's clock to the run's `created_at` on the container's clock, so any
+  clock skew between the two is included; not broken down further).
 - `hermes factory run cron-demo --automation tick`, run straight away, printed
   `Skipped: run r49deedf1 started by automation 'tick' is still running.` and exited 0.
 - The run took 19 s from start to `done`, with 0 requeues; the whole script took 129 s.

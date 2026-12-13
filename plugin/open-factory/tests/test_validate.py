@@ -143,6 +143,14 @@ class ScheduleFindings(TmpDirMixin, unittest.TestCase):
         self.assertIn("I_AUTOMATION_DISABLED", [f.code for f in v.findings])
         self.assertTrue(any(f.code == "W_NOT_ENFORCED" and "cannot be expressed" in f.message for f in v.findings))
 
+    def test_automations_sharing_a_script_fail_validation(self):
+        named = lambda cron, n: self.auto(cron).replace("{cron:", "{name: " + n + ", cron:")
+        root = make_tree(self.tmp, {"automations/Night Run/automation.md": named("@daily", "a"),
+                                    "automations/night-run/automation.md": named("@hourly", "b")})
+        v = validate_path(root, settings={"model_map": {"default": "m"}})
+        self.assertFalse(v.ok)
+        self.assertIn("E_SCHEDULE_JOB_NAME", [f.code for f in v.findings])
+
     def test_clashing_job_names_fail_validation(self):
         root = make_tree(self.tmp, {"automations/Night Run/automation.md": self.auto("@daily"),
                                     "automations/night-run/automation.md": self.auto("@hourly")})

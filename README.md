@@ -243,8 +243,12 @@ tests only, not end to end.
 hermes factory apply /factories/local/cron-demo --allow-unenforced   # job of-cron-demo.tick.weekly, Mondays 09:00 UTC
 hermes cron list
 hermes factory run cron-demo --automation tick
-hermes factory remove cron-demo
+hermes factory remove cron-demo   # refuses while a fired run is still open; add --force then
 ```
+
+Upgrading from 0.3.0: factories applied with 0.3.0 get no jobs until they are applied again.
+Restart the container (`docker compose restart hermes`) so long-running processes load 0.4.0;
+the old code cannot read the new `schedules` key in `compiled.json`.
 
 ## What the container can and cannot reach
 

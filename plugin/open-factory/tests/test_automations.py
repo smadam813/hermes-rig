@@ -74,6 +74,31 @@ class Automations(TmpDirMixin, unittest.TestCase):
         self.assertIn("of-demo.night-run", findings[0].message)
         self.assertIn("Night Run", findings[0].message)
 
+    def test_plan_refuses_a_second_automation_that_shares_a_script(self):
+        tree = self.tree({"Night Run": automation(cron("@hourly", "a")), "night-run": automation(cron("@daily", "b"))})
+        jobs, findings = automations.plan(tree, "demo")
+        self.assertEqual([(j.name, j.automation) for j in jobs], [("of-demo.night-run.a", "Night Run")])
+        self.assertEqual([f.code for f in findings], ["E_SCHEDULE_JOB_NAME"])
+        self.assertIn("of-demo.night-run.sh", findings[0].message)
+        self.assertIn("Night Run", findings[0].message)
+        self.assertIn("'night-run'", findings[0].message)
+
+    def test_plan_names_a_duplicate_schedule_within_one_automation(self):
+        tree = self.tree({"nightly": automation(cron("@hourly", "main"), cron("@daily", "Main"))})
+        jobs, findings = automations.plan(tree, "demo")
+        self.assertEqual([j.name for j in jobs], ["of-demo.nightly.main"])
+        self.assertEqual([f.code for f in findings], ["E_SCHEDULE_JOB_NAME"])
+        self.assertIn("more than once", findings[0].message)
+        self.assertNotIn("already has", findings[0].message)
+
+    def test_plan_says_when_a_schedule_trigger_has_no_cron(self):
+        tree = self.tree({"odd": automation("{provider: schedule, event: something_else}")})
+        jobs, findings = automations.plan(tree, "demo")
+        self.assertEqual(jobs, [])
+        self.assertEqual([f.code for f in findings], ["W_NOT_ENFORCED"])
+        self.assertIn("no cron schedule", findings[0].message)
+        self.assertNotIn("None", findings[0].message)
+
     def test_plan_ignores_automations_without_schedule_triggers(self):
         self.assertEqual(automations.plan(self.tree({"pr": automation(GITHUB)}), "demo"), ([], []))
 

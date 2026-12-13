@@ -92,6 +92,7 @@ def hermes_schedule(cron: str) -> str | None:
 def plan(tree: FactoryTree, factory_slug: str) -> tuple[list[Job], list[Finding]]:
     """The jobs the factory asks for, and findings about the schedules that get none."""
     jobs: dict[str, Job] = {}
+    script_owner: dict[str, str] = {}   # automation slug -> the automation whose jobs use that script
     findings: list[Finding] = []
     for name in sorted(tree.automations):
         doc = tree.automations[name]
@@ -112,6 +113,11 @@ def plan(tree: FactoryTree, factory_slug: str) -> tuple[list[Job], list[Finding]
         for schedule in schedules:
             schedule = schedule if isinstance(schedule, dict) else {}
             cron = schedule.get("cron")
+            if cron is None:
+                findings.append(warning("W_NOT_ENFORCED", doc.path,
+                                        f"Automation '{name}' has a schedule trigger with no cron schedule: "
+                                        "no job is scheduled for it."))
+                continue
             translated = hermes_schedule(cron)
             if translated is None:
                 findings.append(warning("W_NOT_ENFORCED", doc.path,
@@ -124,16 +130,23 @@ def plan(tree: FactoryTree, factory_slug: str) -> tuple[list[Job], list[Finding]
                                       f"Automation '{name}' has no letters or digits in its name, so no job name "
                                       f"of-{factory_slug}.<name> can be made for it."))
                 continue
+            script = f"of-{factory_slug}.{auto_slug}.sh"
+            if script_owner.setdefault(auto_slug, name) != name:
+                findings.append(error("E_SCHEDULE_JOB_NAME", doc.path,
+                                      f"Automation '{name}' would share the job script {script} with automation "
+                                      f"'{script_owner[auto_slug]}', whose name makes the same job name prefix: "
+                                      "rename one of them."))
+                continue
             job_name = f"of-{factory_slug}.{auto_slug}"
             sched_slug = slug(schedule.get("name")) if schedule.get("name") else ""
             if sched_slug:
                 job_name += f".{sched_slug}"
             if job_name in jobs:
                 findings.append(error("E_SCHEDULE_JOB_NAME", doc.path,
-                                      f"Automation '{name}' would get the job name {job_name}, which automation "
-                                      f"'{jobs[job_name].automation}' already has: rename one of them."))
+                                      f"Automation '{name}' lists the same schedule more than once (both give the "
+                                      f"job name {job_name}): give the schedules different names."))
                 continue
-            jobs[job_name] = Job(job_name, name, translated, f"of-{factory_slug}.{auto_slug}.sh")
+            jobs[job_name] = Job(job_name, name, translated, script)
     return [jobs[k] for k in sorted(jobs)], findings
 
 
