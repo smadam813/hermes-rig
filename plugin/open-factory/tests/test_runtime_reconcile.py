@@ -118,6 +118,26 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_row()["status"], "running")
         self.assertIn("board unreachable", (paths.home() / "plugin.log").read_text(encoding="utf-8"))
 
+    def test_reconcile_blocks_a_gate_the_board_never_blocked(self):
+        self.start(GATED)
+        real_block = self.fake.block
+
+        def unreachable(board, task_id, reason):
+            raise BoardError("board unreachable")
+
+        self.fake.block = unreachable
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["error"], "internal")
+        self.fake.block = real_block
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.rt.reconcile()
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.assertEqual(self.run_row()["status"], "waiting")
+        with self.store.tx() as c:
+            self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")], [("open", None)])
+            self.assertIsNotNone(one(c, "SELECT * FROM events WHERE kind='gate_blocked'"))
+        self.rt.reconcile()   # blocked now: nothing more to do
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "block"]), 1)
+
     def test_reconcile_pauses_on_an_archived_task(self):
         self.start()
         self.fake.archive("of-demo", ["t1"])

@@ -382,6 +382,61 @@ class Gates(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_row()["status"], "paused")
         self.assertEqual(len(self.fake.tasks), MAX_REQUEUES + 1)
 
+    def fail_next_block(self):
+        from board import BoardError
+        real_block = self.fake.block
+
+        def block(board, task_id, reason):
+            self.fake.block = real_block
+            raise BoardError("board unreachable")
+
+        self.fake.block = block
+
+    def test_a_failed_block_does_not_let_the_gate_pass(self):
+        self.start()
+        self.fail_next_block()
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["error"], "internal")
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")   # the board never blocked it
+        r = self.rt.status("t1", F)
+        self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+        self.assertEqual(self.assignment("t1")["state"], "gated")
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["error"], "gate_open")
+        self.assertEqual(len(self.board_calls("block")), 1)   # the retry; the failed call was not recorded
+        self.rt.answer(self.run_id, "customers")
+        self.resume_worker("t1")
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["result"], "continue")
+        self.assertEqual(self.gate_rows()[0]["answer"], "customers")
+
+    def test_a_gated_task_completed_after_a_failed_block_keeps_its_gate_open(self):
+        self.start()
+        self.fail_next_block()
+        self.rt.advance("t1", F, to="two", outputs="o")
+        self.fake.finish("t1")
+        self.rt.task_completed("t1")
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+        self.assertEqual(self.assignment("t1")["state"], "abandoned")
+        self.assertEqual(self.assignment("t2")["state"], "active")
+        r = self.rt.status("t2", F)   # the next task asks the open gate's question again
+        self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
+        self.assertEqual(self.fake.tasks["t2"]["status"], "blocked")
+        self.assertEqual(self.assignment("t2")["state"], "gated")
+        self.assertEqual(self.run_row()["status"], "waiting")
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+
+    def test_resume_leaves_a_gate_the_board_never_blocked_open(self):
+        self.start()
+        self.fail_next_block()
+        self.rt.advance("t1", F, to="two", outputs="o")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        self.rt.resume(self.run_id)
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+        r = self.rt.status("t2", F)
+        self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
+        self.assertEqual(self.fake.tasks["t2"]["status"], "blocked")
+
     def test_paused_run_materializes_nothing(self):
         self.start(CHILD)
         self.rt.advance("t1", A, outputs="o")

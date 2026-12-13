@@ -70,6 +70,8 @@ class _GateOpened:
     task_id: str
     gate: str
     question: str
+    run_id: str
+    gate_id: int
 
 
 @dataclass
@@ -275,11 +277,22 @@ class Runtime:
     def _tool(self, task_id: str | None, profile: str | None, act: Callable) -> dict:
         """Run one worker tool: the shared checks, then a web-UI gate answer if any, then `act(c, run, a, compiled)`."""
         try:
+            reblock = None
             with self.store.tx() as c:
                 got = self._check(c, task_id, profile)
                 if isinstance(got, dict):
                     return got
-                gated = got[1]["state"] == "gated"
+                run, a, _ = got
+                gated = a["state"] == "gated"
+                unblocked = (self._unblocked_gate(c, run["id"])
+                             if a["kind"] == "work" and a["state"] in ("active", "gated") else None)
+                if unblocked is not None:   # its block never reached the board: ask again on this task
+                    update(c, "assignments", a["id"], state="gated")
+                    update(c, "runs", run["id"], status="waiting", updated_at=self.now())
+                    reblock = _GateOpened(run["board"], task_id, unblocked["name"], unblocked["question"],
+                                          run["id"], unblocked["id"])
+            if reblock is not None:
+                return self._block_for_gate(reblock)
             if gated:   # the worker is running a gated task, so a person unblocked it (Review Focus 2)
                 self._settle_from_comments(task_id)
             with self.store.tx() as c:
@@ -389,6 +402,17 @@ class Runtime:
         return None
 
     @staticmethod
+    def _gate_was_blocked(c, gate_id: int) -> bool:
+        """The board blocked a task for this gate. Until it has, no unblock can have answered it."""
+        return one(c, "SELECT 1 AS x FROM events WHERE kind='gate_blocked' AND json_extract(detail, '$.gate')=?",
+                   gate_id) is not None
+
+    def _unblocked_gate(self, c, run_id: str):
+        """The run's open gate, if the board never blocked a task for it (the block failed after the commit)."""
+        gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
+        return gate if gate is not None and not self._gate_was_blocked(c, gate["id"]) else None
+
+    @staticmethod
     def _latest_gate(c, visit_id: int, name: str):
         return one(c, "SELECT * FROM gates WHERE visit_id=? AND name=? ORDER BY id DESC LIMIT 1", visit_id, name)
 
@@ -397,21 +421,24 @@ class Runtime:
         """Record an open gate in the store (step 1); the caller tells the board after the commit."""
         now = self.now()
         question = question or gate.prompt or gate.name
-        insert(c, "gates", run_id=run["id"], visit_id=visit["id"], name=gate.name, state="open",
-               holds=None if holds is None else int(holds), holds_reason=holds_reason, question=question,
-               opened_at=now)
+        gate_id = insert(c, "gates", run_id=run["id"], visit_id=visit["id"], name=gate.name, state="open",
+                         holds=None if holds is None else int(holds), holds_reason=holds_reason, question=question,
+                         opened_at=now)
         if draft is not None:
             update(c, "visits", visit["id"], draft_outputs=draft["outputs"], draft_to=draft["to"],
                    draft_reason=draft["reason"])
         update(c, "assignments", a["id"], state="gated")
         update(c, "runs", run["id"], status="waiting", updated_at=now)
         event(c, run["id"], "gate_opened", task=a["task_id"], gate=gate.name, question=question)
-        return _GateOpened(run["board"], a["task_id"], gate.name, question)
+        return _GateOpened(run["board"], a["task_id"], gate.name, question, run["id"], gate_id)
 
     def _block_for_gate(self, opened: _GateOpened) -> dict:
+        """Ask the gate's question on its task and block it; then record that the board holds the gate."""
         self.board.comment(opened.board, opened.task_id, f"Gate {opened.gate}: {opened.question}")
         self.board.block(opened.board, opened.task_id,
                          f"Gate {opened.gate}: {opened.question[:BLOCK_REASON_CHARS]}")
+        with self.store.tx() as c:
+            event(c, opened.run_id, "gate_blocked", gate=opened.gate_id, task=opened.task_id)
         return {"result": "gate_opened", "gate": opened.gate,
                 "instructions": prompts.gate_opened_instructions(opened.gate)}
 
@@ -490,7 +517,8 @@ class Runtime:
                 return
             run = one(c, "SELECT * FROM runs WHERE id=?", a["run_id"])
             gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run["id"])
-        if gate is None:
+            blocked_once = gate is not None and self._gate_was_blocked(c, gate["id"])
+        if not blocked_once:   # no task was ever blocked for it, so no person answered it: it stays open
             return
         info = self.board.show(run["board"], task_id)
         if info.status == "blocked":   # still waiting: the worker called a tool before its run stopped
@@ -718,12 +746,13 @@ class Runtime:
             run = self._paused(c, run_id)
             a = self._resume_target(c, run_id)
             gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
+            settles = gate is not None and self._gate_was_blocked(c, gate["id"])   # else the next task asks it
         # A pending assignment has no task yet: the task to look at is the predecessor it waits for.
         watched = (a["task_id"] or a["after_task"]) if a is not None else None
         info = self.board.show(run["board"], watched) if watched else None
         blocked = info is not None and info.status == "blocked"
         answer = None
-        if gate is not None and not blocked:
+        if settles and not blocked:
             answer = self._person_answer(run, gate, info) if info is not None and a["task_id"] else NO_ANSWER
         now = self.now()
         with self.store.tx() as c:   # store first ...
@@ -813,6 +842,12 @@ class Runtime:
                 with self.store.tx() as c:
                     if one(c, "SELECT status FROM runs WHERE id=?", run_id)["status"] in ACTIVE_RUN:
                         self._pause(c, run_id, f"task {a['task_id']} was archived")
+            elif a["state"] == "gated" and info.status != "blocked":
+                with self.store.tx() as c:
+                    gate = self._unblocked_gate(c, run_id)
+                if gate is not None:   # the gate's block failed after the commit: block it now
+                    self._block_for_gate(_GateOpened(run["board"], a["task_id"], gate["name"], gate["question"],
+                                                     run_id, gate["id"]))
 
     def _answered_not_unblocked(self, a) -> bool:
         """The latest gate on the assignment's stage visit is answered: a blocked task is still waiting for the
