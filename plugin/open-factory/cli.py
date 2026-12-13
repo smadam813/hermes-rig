@@ -68,6 +68,18 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                                      "Exit 0: answered; 1: no open gate, or the board failed; 2: unknown run.")
     ans.add_argument("run", help="Run id")
     ans.add_argument("text", help="The answer")
+    st = sub.add_parser("status", help="Show where runs are and who they wait on",
+                        description="Without a run: a table of every run. With a run: its request, status and "
+                                    "visits. Exit 0: shown; 2: unknown run.")
+    st.add_argument("run", nargs="?", help="Run id")
+    st.add_argument("--json", action="store_true", help="Print the runs as JSON")
+    res = sub.add_parser("resume", help="Set a paused run going again",
+                         description="Unblock a paused run's blocked task, or queue its stage again. "
+                                     "Exit 0: resumed; 1: not paused, or the board failed; 2: unknown run.")
+    res.add_argument("run", help="Run id")
+    can = sub.add_parser("cancel", help="Cancel a run and archive its open tasks",
+                         description="Exit 0: cancelled; 1: already finished, or the board failed; 2: unknown run.")
+    can.add_argument("run", help="Run id")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
@@ -223,6 +235,93 @@ def _answer(args: argparse.Namespace) -> int:
     return 0
 
 
+def _runtime() -> Runtime:
+    return Runtime(Store(), BOARD_FACTORY(), load_settings())
+
+
+COLUMNS = (("RUN", "run"), ("FACTORY", "factory"), ("STATUS", "status"), ("STAGE", "stage"),
+           ("WAITING ON", "waiting_on"))
+
+
+def status_table(runs: list[dict]) -> str:
+    """RUN  FACTORY  STATUS  STAGE  WAITING ON, one line per run; `No runs.` when there are none."""
+    if not runs:
+        return "No runs."
+    table = [[title for title, _ in COLUMNS]] + [[str(d[key] or "") for _, key in COLUMNS] for d in runs]
+    widths = [max(len(line[i]) for line in table) for i in range(len(COLUMNS))]
+    return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip() for line in table)
+
+
+def _first_line(text: str | None) -> str:
+    return (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+
+
+def _run_text(d: dict) -> str:
+    status = f"{d['status']} ({d['pause_reason']})" if d["status"] == "paused" and d["pause_reason"] else d["status"]
+    lines = [f"Run {d['run']} ({d['factory']})", f"Request: {d['request']}", f"Status: {status}"]
+    if d["stage"]:
+        lines.append(f"Stage: {d['stage']}")
+    if d["waiting_on"]:
+        lines.append(f"Waiting on: {d['waiting_on']}")
+    for n, v in enumerate(d["visits"], 1):
+        first = _first_line(v["outputs"])
+        lines.append(f"{n}. {v['stage']} ({v['worker']})" + (f": {first}" if first else ""))
+        for g in v["gates"]:
+            lines.append(f"   Gate {g['name']}: {g['question'] or g['state']}")
+            if g["answer"] is not None:
+                lines.append(f"   Answer: {g['answer']}")
+    return "\n".join(lines)
+
+
+def _status(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    runtime.reconcile()
+    try:
+        runs = runtime.describe(args.run)
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(runs[0] if args.run else runs, indent=2))
+    else:
+        print(_run_text(runs[0]) if args.run else status_table(runs))
+    return 0
+
+
+def _control(args: argparse.Namespace, act: str) -> int:
+    try:
+        runtime = _runtime()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        getattr(runtime, act)(args.run)
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2 if exc.code == "unknown_run" else 1
+    except BoardError as exc:
+        print(f"Failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"{'Resumed' if act == 'resume' else 'Cancelled'} run {args.run}.")
+    return 0
+
+
+def chat_command(raw_args: str = "") -> str:
+    """`/factory status` in chat: the same table as `hermes factory status`. Never raises."""
+    if (raw_args or "").strip() not in ("", "status"):
+        return "usage: /factory status"
+    try:
+        runtime = _runtime()
+        runtime.reconcile()
+        return status_table(runtime.describe())
+    except Exception as exc:
+        return f"Could not read the factory runs: {exc}"
+
+
 def dispatch(args: argparse.Namespace) -> int:
     """Run the parsed command; returns the process exit code."""
     command = getattr(args, "factory_command", None)
@@ -239,6 +338,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run(args)
     if command == "answer":
         return _answer(args)
+    if command == "status":
+        return _status(args)
+    if command in ("resume", "cancel"):
+        return _control(args, command)
     if command == "remove":
         return _remove(args)
     print("usage: hermes factory <command> (try: hermes factory --help)", file=sys.stderr)

@@ -1,0 +1,260 @@
+import textwrap
+import unittest
+
+from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
+from runtime import MAX_REQUEUES, NO_ANSWER, RunError, Runtime
+from store import one, rows
+
+F = "of-demo-foreman"
+A = "of-demo-a"
+B = "of-demo-b"
+WORKER = "---\nworkerRole: custom\n---\nYou help.\n"
+
+LINEAR = """
+    worker: foreman
+    start: {to: one}
+    stages:
+      one: {worker: foreman, prompt: do the first thing, outputs: a result, to: two}
+      two: {worker: foreman, prompt: do the second thing, to: end}
+"""
+HANDOFF = """
+    worker: foreman
+    start: {to: one}
+    stages:
+      one: {worker: foreman, prompt: p, outputs: a result, to: two}
+      two: {worker: a, prompt: p, to: end}
+"""
+GATED = """
+    worker: foreman
+    start: {to: one}
+    stages:
+      one:
+        worker: foreman
+        prompt: p
+        gates:
+          g: {prompt: 'Who is it for?', outputs: an audience}
+        to: end
+"""
+NESTED = """
+    worker: foreman
+    start: {to: n}
+    stages:
+      n:
+        worker: a
+        start: {to: n1}
+        stages:
+          n1: {worker: a, prompt: do n1, to: n2}
+          n2: {worker: b, prompt: do n2, to: end}
+        to: last
+      last: {worker: foreman, prompt: do last, to: end}
+"""
+RETRY_NOTE = "This stage is being retried after the run was paused."
+
+
+class Control(TmpDirMixin, unittest.TestCase):
+    def start(self, blueprint, request="build it"):
+        files = {"workers/a/worker.md": WORKER, "workers/b/worker.md": WORKER,
+                 "factory.yaml": MINIMAL_FACTORY + "blueprint:\n" + textwrap.indent(textwrap.dedent(blueprint), "  ")}
+        _, self.fake, self.store, settings = apply_tree(self, make_tree(self.tmp, files))
+        self.now = 1000.0
+        self.rt = Runtime(self.store, self.fake, settings, now=self.tick)
+        self.run_id = self.rt.start_run("demo", request)
+        return self.run_id
+
+    def tick(self):
+        self.now += 1
+        return self.now
+
+    def run_row(self, run_id=None):
+        with self.store.tx() as c:
+            return one(c, "SELECT * FROM runs WHERE id=?", run_id or self.run_id)
+
+    def assignments(self):
+        with self.store.tx() as c:
+            return [(a["task_id"], a["state"]) for a in rows(c, "SELECT * FROM assignments ORDER BY id")]
+
+    def complete(self, task_id, summary=""):
+        self.fake.finish(task_id, summary)
+        self.rt.task_completed(task_id, summary)
+
+    # --- describe ---------------------------------------------------------------------------
+
+    def test_describe_lists_runs_newest_first_with_stage_and_waiter(self):
+        first = self.start(GATED, "first request")
+        second = self.rt.start_run("demo", "second request")
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "gate_opened")
+        listed = self.rt.describe()
+        self.assertEqual([d["run"] for d in listed], [second, first])
+        newest, older = listed
+        self.assertEqual((newest["status"], newest["stage"], newest["waiting_on"], newest["task"]),
+                         ("running", "one", "worker foreman", "t2"))
+        self.assertEqual((older["status"], older["stage"], older["waiting_on"], older["request"]),
+                         ("waiting", "one", "a person: gate g", "first request"))
+        self.assertEqual((newest["factory"], newest["pause_reason"], newest["visits"]), ("demo", None, []))
+        self.assertEqual([d["run"] for d in self.rt.describe(factory="demo")], [second, first])
+        self.assertEqual(self.rt.describe(factory="other"), [])
+
+    def test_describe_one_run_fills_visits_and_gates(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        self.rt.answer(self.run_id, "customers")
+        self.rt.advance("t1", F, to="end", outputs="the result\nmore")
+        (d,) = self.rt.describe(self.run_id)
+        self.assertEqual(d["visits"], [{"stage": "one", "worker": "foreman", "outputs": "the result\nmore",
+                                        "gates": [{"name": "g", "state": "answered", "question": "Who is it for?",
+                                                   "answer": "customers"}]}])
+        self.complete("t1")
+        (d,) = self.rt.describe(self.run_id)
+        self.assertEqual((d["status"], d["stage"], d["waiting_on"]), ("done", "", ""))
+        with self.assertRaises(RunError) as cm:
+            self.rt.describe("rnothing")
+        self.assertEqual(cm.exception.code, "unknown_run")
+
+    def test_describe_nested_stage_is_prefixed_with_its_scope(self):
+        self.start(NESTED)
+        (d,) = self.rt.describe(self.run_id)
+        self.assertEqual((d["stage"], d["waiting_on"]), ("n/n1", "worker a"))
+        self.rt.advance("t1", A, to="n2", outputs="first")
+        self.complete("t1")
+        (d,) = self.rt.describe(self.run_id)
+        self.assertEqual((d["stage"], d["waiting_on"], d["task"]), ("n/n2", "worker b", "t2"))
+
+    # --- resume -----------------------------------------------------------------------------
+
+    def test_resume_after_requeues_ran_out_queues_the_stage_again(self):
+        self.start(LINEAR)
+        for n in range(1, MAX_REQUEUES + 2):
+            self.complete(f"t{n}")
+        self.assertEqual(self.run_row()["status"], "paused")
+        self.assertEqual(len(self.fake.tasks), MAX_REQUEUES + 1)
+        self.rt.resume(self.run_id)
+        self.assertEqual(len(self.fake.tasks), MAX_REQUEUES + 2)
+        new = self.fake.tasks[f"t{MAX_REQUEUES + 2}"]
+        self.assertIn(RETRY_NOTE, new["body"])
+        self.assertEqual((new["parent"], new["status"]), (None, "ready"))
+        run = self.run_row()
+        self.assertEqual((run["status"], run["pause_reason"]), ("running", None))
+        with self.store.tx() as c:
+            a = one(c, "SELECT * FROM assignments ORDER BY id DESC LIMIT 1")
+        self.assertEqual((a["attempt"], a["state"], a["stage"], a["note"]), (1, "active", "one", RETRY_NOTE))
+        self.assertEqual(self.rt.advance(a["task_id"], F, to="two", outputs="x")["result"], "continue")
+
+    def test_resume_unblocks_a_blocked_task(self):
+        self.start(LINEAR)
+        self.fake.block("of-demo", "t1", "model crashed")
+        self.rt.task_blocked("t1", "model crashed")
+        self.assertEqual(self.run_row()["status"], "paused")
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.fake.calls[-2:], [("comment", "of-demo", "t1", "Run resumed."),
+                                                ("unblock", "of-demo", "t1")])
+        self.assertEqual(list(self.fake.tasks), ["t1"])
+        self.assertEqual(self.assignments(), [("t1", "active")])
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="x")["result"], "continue")
+
+    def test_resume_a_run_paused_while_gated_settles_the_gate(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        with self.store.tx() as c:   # paused while the gate was open: the gated task is blocked on the board
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        calls = len(self.fake.calls)
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.fake.calls[calls:], [("comment", "of-demo", "t1", "Run resumed."),
+                                                   ("unblock", "of-demo", "t1")])
+        self.assertEqual(self.assignments(), [("t1", "active")])
+        self.assertEqual(self.run_row()["status"], "running")
+        with self.store.tx() as c:
+            self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")],
+                             [("answered", NO_ANSWER)])
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "run_complete")
+
+    def test_resume_unblocks_the_predecessor_a_pending_hand_off_waits_for(self):
+        self.start(HANDOFF)
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="x")["result"], "handoff")
+        self.fake.block("of-demo", "t1", "stuck")
+        self.rt.task_blocked("t1", "stuck")
+        self.assertEqual(self.run_row()["status"], "paused")
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.fake.calls[-2:], [("comment", "of-demo", "t1", "Run resumed."),
+                                                ("unblock", "of-demo", "t1")])
+        self.assertEqual(self.assignments(), [("t1", "handed_off"), (None, "pending")])
+        self.complete("t1")
+        self.assertEqual(self.assignments(), [("t1", "finished"), ("t2", "active")])
+        self.assertEqual(self.fake.tasks["t2"]["assignee"], A)
+
+    def test_resume_requires_a_paused_run(self):
+        self.start(LINEAR)
+        with self.assertRaises(RunError) as cm:
+            self.rt.resume(self.run_id)
+        self.assertEqual(cm.exception.code, "not_paused")
+        self.assertIn("running", str(cm.exception))
+        with self.assertRaises(RunError) as cm:
+            self.rt.resume("rnothing")
+        self.assertEqual(cm.exception.code, "unknown_run")
+        self.assertEqual(list(self.fake.tasks), ["t1"])
+
+    # --- completion while paused (ruling 1) ----------------------------------------------------
+
+    def test_final_handed_off_task_completing_ends_a_paused_run(self):
+        self.start(LINEAR)
+        self.rt.advance("t1", F, to="two", outputs="x")
+        self.assertEqual(self.rt.advance("t1", F, to="end")["result"], "run_complete")
+        self.fake.block("of-demo", "t1", "stuck")
+        self.rt.task_blocked("t1", "stuck")
+        self.assertEqual(self.run_row()["status"], "paused")
+        self.complete("t1")
+        self.assertEqual(self.run_row()["status"], "done")
+
+    # --- cancel -----------------------------------------------------------------------------
+
+    def test_cancel_archives_open_tasks_and_rejects_later_tool_calls(self):
+        self.start(HANDOFF)
+        self.rt.advance("t1", F, to="two", outputs="x")
+        self.complete("t1")
+        self.rt.cancel(self.run_id)
+        self.assertEqual(self.run_row()["status"], "cancelled")
+        self.assertEqual(self.assignments(), [("t1", "finished"), ("t2", "abandoned")])
+        self.assertEqual([c for c in self.fake.calls if c[0] in ("comment", "archive")],
+                         [("comment", "of-demo", "t2", "Run cancelled."), ("archive", "of-demo", ["t2"])])
+        self.assertEqual(self.fake.tasks["t1"]["status"], "done")
+        r = self.rt.advance("t2", A, outputs="y")
+        self.assertEqual(r["error"], "run_not_active")
+        self.assertIn("cancelled", r["message"])
+        self.assertEqual(self.rt.status("t2", A)["error"], "run_not_active")
+        with self.store.tx() as c:
+            self.assertIsNotNone(one(c, "SELECT * FROM events WHERE kind='run_cancelled'"))
+        self.rt.reconcile()
+        self.assertEqual(len(self.fake.tasks), 2)
+
+    def test_cancel_skips_the_open_gate(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        self.rt.cancel(self.run_id)
+        with self.store.tx() as c:
+            self.assertEqual([g["state"] for g in rows(c, "SELECT * FROM gates")], ["skipped"])
+        with self.assertRaises(RunError) as cm:
+            self.rt.answer(self.run_id, "too late")
+        self.assertEqual(cm.exception.code, "no_open_gate")
+        self.assertEqual(self.fake.tasks["t1"]["status"], "archived")
+
+    def test_cancel_a_finished_run_is_refused(self):
+        self.start(LINEAR)
+        self.rt.advance("t1", F, to="two", outputs="x")
+        self.rt.advance("t1", F, to="end")
+        self.complete("t1")
+        with self.assertRaises(RunError) as cm:
+            self.rt.cancel(self.run_id)
+        self.assertEqual(cm.exception.code, "finished")
+        other = self.rt.start_run("demo", "another")
+        self.rt.cancel(other)
+        with self.assertRaises(RunError) as cm:
+            self.rt.cancel(other)
+        self.assertEqual(cm.exception.code, "finished")
+        with self.assertRaises(RunError) as cm:
+            self.rt.cancel("rnothing")
+        self.assertEqual(cm.exception.code, "unknown_run")
+        self.assertEqual(self.run_row()["status"], "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

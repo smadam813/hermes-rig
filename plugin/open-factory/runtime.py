@@ -27,13 +27,15 @@ except ImportError:
     from store import Store, event, insert, one, rows, update
     from support import load_settings
 
-__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RunError", "Runtime", "default_runtime",
+__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RETRY_NOTE", "RunError", "Runtime", "default_runtime",
            "log_exception"]
 
 MAX_REQUEUES = 2   # rule 9: a stage that ends without a legal advance is queued again at most this often
 ACTIVE_RUN = ("running", "waiting")
 NO_ANSWER = "(unblocked without an answer)"   # a gated task was unblocked with no comment from a person
 BLOCK_REASON_CHARS = 200
+FINISHED_RUN = ("done", "cancelled")
+RETRY_NOTE = "This stage is being retried after the run was paused."
 
 
 class RunError(Exception):
@@ -403,15 +405,20 @@ class Runtime:
         info = self.board.show(run["board"], task_id)
         if info.status == "blocked":   # still waiting: the worker called a tool before its run stopped
             return
+        text = self._person_answer(run, gate, info)
+        with self.store.tx() as c:
+            again = one(c, "SELECT * FROM gates WHERE id=?", gate["id"])
+            if again["state"] == "open":
+                self._record_answer(c, again, text)
+
+    def _person_answer(self, run, gate, info) -> str:
+        """A person's comments on the gated task since the gate opened, joined by a blank line, else NO_ANSWER."""
         since = int(gate["opened_at"] or 0)   # board comments carry whole seconds
         # Not a person: the plugin itself, or one of the factory's workers (`hermes kanban comment` defaults
         # the author to $HERMES_PROFILE).
         machines = {BOARD_ACTOR, *self._compiled(run["factory"]).profiles.values()}
         said = [cm.body for cm in info.comments if cm.created_at >= since and cm.author not in machines]
-        with self.store.tx() as c:
-            again = one(c, "SELECT * FROM gates WHERE id=?", gate["id"])
-            if again["state"] == "open":
-                self._record_answer(c, again, "\n\n".join(said) if said else NO_ANSWER)
+        return "\n\n".join(said) if said else NO_ANSWER
 
     def _advance(self, c, run, a, compiled, *, outputs, to, reason, gates) -> dict:
         if a["state"] == "handed_off":
@@ -529,7 +536,7 @@ class Runtime:
                     else:
                         self._pause(c, run["id"],
                                     f"{a['stage']}: finished {a['attempt']} times without calling factory_advance")
-            if ends_run and run["status"] in ACTIVE_RUN:
+            if ends_run and run["status"] in (*ACTIVE_RUN, "paused"):   # the work is finished even when paused
                 update(c, "runs", run["id"], status="done", updated_at=now)
                 event(c, run["id"], "run_done", task=task_id, summary=summary)
         self.materialize(a["run_id"])
@@ -548,6 +555,113 @@ class Runtime:
     def _pause(self, c, run_id: str, reason: str) -> None:
         update(c, "runs", run_id, status="paused", pause_reason=reason, updated_at=self.now())
         event(c, run_id, "run_paused", reason=reason)
+
+    # --- Control: describe, resume, cancel ----------------------------------------------------
+
+    def describe(self, run_id: str | None = None, factory: str | None = None) -> list[dict]:
+        """Where each run is, newest first. With `run_id`, that run only, with its visits."""
+        with self.store.read() as c:
+            if run_id is not None:
+                found = rows(c, "SELECT * FROM runs WHERE id=?", run_id)
+                if not found:
+                    raise RunError("unknown_run", f"No run {run_id}.")
+            elif factory is not None:
+                found = rows(c, "SELECT * FROM runs WHERE factory IN (?, ?) ORDER BY created_at DESC, id DESC",
+                             factory, slugify(factory))
+            else:
+                found = rows(c, "SELECT * FROM runs ORDER BY created_at DESC, id DESC")
+            return [self._describe(c, run, visits=run_id is not None) for run in found]
+
+    @staticmethod
+    def _describe(c, run, *, visits: bool) -> dict:
+        frames = engine.from_json(run["frames"]) if run["frames"] else ()
+        stage = ""
+        if frames and run["status"] not in FINISHED_RUN:
+            top = frames[-1]
+            stage = f"{top.scope}/{top.at}" if top.scope else top.at
+        newest = one(c, "SELECT * FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1", run["id"])
+        waiting_on = ""
+        if run["status"] == "running" and newest is not None:
+            waiting_on = f"worker {newest['worker']}"
+        elif run["status"] == "waiting":
+            gate = one(c, "SELECT name FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1",
+                       run["id"])
+            waiting_on = f"a person: gate {gate['name'] if gate else ''}"
+        out = {"run": run["id"], "factory": run["factory"], "status": run["status"], "request": run["request"],
+               "stage": stage, "waiting_on": waiting_on, "task": (newest["task_id"] if newest else None) or "",
+               "pause_reason": run["pause_reason"], "created_at": run["created_at"], "visits": []}
+        if visits:
+            for v in rows(c, "SELECT * FROM visits WHERE run_id=? ORDER BY id", run["id"]):
+                gates = [{"name": g["name"], "state": g["state"], "question": g["question"], "answer": g["answer"]}
+                         for g in rows(c, "SELECT * FROM gates WHERE visit_id=? ORDER BY id", v["id"])]
+                out["visits"].append({"stage": v["stage"], "worker": v["worker"], "outputs": v["outputs"],
+                                      "gates": gates})
+        return out
+
+    def _paused(self, c, run_id: str):
+        run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
+        if run is None:
+            raise RunError("unknown_run", f"No run {run_id}.")
+        if run["status"] != "paused":
+            raise RunError("not_paused", f"Run {run_id} is {run['status']}, not paused.")
+        return run
+
+    def resume(self, run_id: str) -> None:
+        """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
+
+        A gate left open by the pause is settled the way a person's unblock settles it: from their comments."""
+        with self.store.read() as c:
+            run = self._paused(c, run_id)
+            a = one(c, "SELECT * FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1", run_id)
+            gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
+        # A pending assignment has no task yet: the task to look at is the predecessor it waits for.
+        watched = (a["task_id"] or a["after_task"]) if a is not None else None
+        info = self.board.show(run["board"], watched) if watched else None
+        blocked = info is not None and info.status == "blocked"
+        answer = None
+        if gate is not None:
+            answer = self._person_answer(run, gate, info) if info is not None and a["task_id"] else NO_ANSWER
+        now = self.now()
+        with self.store.tx() as c:   # store first ...
+            self._paused(c, run_id)
+            if gate is not None:
+                self._record_answer(c, gate, answer)
+            if blocked:
+                if a["task_id"] and a["state"] in ("active", "gated"):
+                    update(c, "assignments", a["id"], state="active")
+            elif a is not None and a["state"] != "pending":   # a pending one still waits for its predecessor
+                if a["state"] in ("active", "gated"):
+                    update(c, "assignments", a["id"], state="abandoned")
+                insert(c, "assignments", run_id=run_id, kind=a["kind"], worker=a["worker"], scope=a["scope"],
+                       stage=a["stage"], attempt=1, state="pending", after_task=None, note=RETRY_NOTE,
+                       created_at=now)
+            update(c, "runs", run_id, status="running", pause_reason=None, updated_at=now)
+            event(c, run_id, "run_resumed", task=watched if blocked else None)
+        if blocked:   # ... board second
+            self.board.comment(run["board"], watched, "Run resumed.")
+            self.board.unblock(run["board"], watched)
+        self.materialize(run_id)
+
+    def cancel(self, run_id: str) -> None:
+        """Stop a run for good: abandon its work, skip its open gate, then comment on and archive its tasks."""
+        with self.store.tx() as c:
+            run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
+            if run is None:
+                raise RunError("unknown_run", f"No run {run_id}.")
+            if run["status"] in FINISHED_RUN:
+                raise RunError("finished", f"Run {run_id} is already {run['status']}.")
+            open_work = rows(c, "SELECT * FROM assignments WHERE run_id=? AND state!='finished' ORDER BY id", run_id)
+            for a in open_work:
+                update(c, "assignments", a["id"], state="abandoned")
+            c.execute("UPDATE gates SET state='skipped' WHERE run_id=? AND state='open'", (run_id,))
+            update(c, "runs", run_id, status="cancelled", updated_at=self.now())
+            event(c, run_id, "run_cancelled", previous=run["status"])
+        tasks = [a["task_id"] for a in open_work if a["task_id"]
+                 and self.board.show(run["board"], a["task_id"]).status != "done"]
+        for task_id in tasks:
+            self.board.comment(run["board"], task_id, "Run cancelled.")
+        if tasks:
+            self.board.archive(run["board"], tasks)
 
     # --- Reconcile: catch up with the board when a hook was missed ------------------------------
 

@@ -127,3 +127,99 @@ class AnswerCommand(TmpDirMixin, unittest.TestCase):
         code, out, err = run_cli(["answer", "rnothing", "blue"], board=FakeBoard())
         self.assertEqual((code, out), (2, ""))
         self.assertIn("rnothing", err)
+
+
+class ControlCommands(TmpDirMixin, unittest.TestCase):
+    def started(self, blueprint=AnswerCommand.GATED):
+        from helpers import MINIMAL_FACTORY
+        home, board = self.tmp / "home", FakeBoard()
+        root = make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY + blueprint})
+        self.assertEqual(run_cli(["apply", str(root)], home=home, board=board)[0], 0)
+        code, out, err = run_cli(["run", "demo", "build it", "--json"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        return home, board, json.loads(out)["run"]
+
+    def runtime(self, home, board):
+        import store as store_mod
+        from helpers import plugin_env
+        from runtime import Runtime
+        from support import load_settings
+        env = plugin_env(home, home / "hermes-root")
+        env.__enter__()
+        self.addCleanup(env.__exit__, None, None, None)
+        return Runtime(store_mod.Store(), board, load_settings())
+
+    def test_status_table_and_no_runs(self):
+        code, out, err = run_cli(["status"], board=FakeBoard())
+        self.assertEqual((code, out.strip(), err), (0, "No runs.", ""))
+        home, board, run_id = self.started()
+        code, out, err = run_cli(["status"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        header, row = out.strip().splitlines()
+        self.assertRegex(header, r"^RUN +FACTORY +STATUS +STAGE +WAITING ON$")
+        self.assertEqual(row.split(None, 4), [run_id, "demo", "running", "one", "worker foreman"])
+        self.assertEqual(header.index("STAGE"), row.index("one"))
+        code, out, _ = run_cli(["status", "--json"], home=home, board=board)
+        self.assertEqual((code, [d["run"] for d in json.loads(out)]), (0, [run_id]))
+
+    def test_status_runs_reconcile_first(self):
+        home, board, run_id = self.started()
+        board.tasks["t1"]["status"] = "blocked"
+        code, out, _ = run_cli(["status"], home=home, board=board)
+        self.assertEqual(code, 0)
+        self.assertIn("paused", out)
+
+    def test_status_one_run_shows_visits_and_gate_answers(self):
+        home, board, run_id = self.started()
+        rt = self.runtime(home, board)
+        self.assertEqual(rt.advance("t1", "of-demo-foreman", to="end", outputs="o")["result"], "gate_opened")
+        rt.answer(run_id, "customers")
+        rt.advance("t1", "of-demo-foreman", to="end", outputs="first line\nsecond line")
+        code, out, err = run_cli(["status", run_id], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        self.assertIn("build it", out)
+        self.assertIn("Status: running", out)
+        self.assertIn("1. one (foreman): first line\n", out)
+        self.assertNotIn("second line", out)
+        self.assertIn("   Gate g: Which?\n", out)
+        self.assertIn("   Answer: customers\n", out)
+        code, out, _ = run_cli(["status", run_id, "--json"], home=home, board=board)
+        self.assertEqual(json.loads(out)["visits"][0]["gates"][0]["answer"], "customers")
+
+    def test_status_unknown_run_exits_2(self):
+        code, out, err = run_cli(["status", "rnothing"], board=FakeBoard())
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("rnothing", err)
+
+    def test_resume_and_cancel_messages(self):
+        home, board, run_id = self.started()
+        code, out, err = run_cli(["resume", run_id], home=home, board=board)
+        self.assertEqual((code, out, err.strip()), (1, "", f"Run {run_id} is running, not paused."))
+        board.tasks["t1"]["status"] = "blocked"
+        self.runtime(home, board).task_blocked("t1", "stuck")
+        code, out, err = run_cli(["resume", run_id], home=home, board=board)
+        self.assertEqual((code, out.strip()), (0, f"Resumed run {run_id}."), err)
+        code, out, err = run_cli(["cancel", run_id], home=home, board=board)
+        self.assertEqual((code, out.strip()), (0, f"Cancelled run {run_id}."), err)
+        code, out, err = run_cli(["cancel", run_id], home=home, board=board)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(run_id, err)
+        for command in ("resume", "cancel"):
+            code, _, err = run_cli([command, "rnothing"], board=FakeBoard())
+            self.assertEqual(code, 2)
+            self.assertIn("rnothing", err)
+
+
+class ChatCommand(TmpDirMixin, unittest.TestCase):
+    def test_factory_status_returns_the_table_and_other_args_get_usage(self):
+        from helpers import plugin_env
+        home = self.tmp / "home"
+        (home / "hermes-root").mkdir(parents=True)
+        (home / "settings.yaml").write_text("model_map:\n  default: local-model\n", encoding="utf-8")
+        old = cli.BOARD_FACTORY
+        cli.BOARD_FACTORY = FakeBoard
+        self.addCleanup(setattr, cli, "BOARD_FACTORY", old)
+        with plugin_env(home, home / "hermes-root"):
+            self.assertEqual(cli.chat_command("status"), "No runs.")
+            self.assertEqual(cli.chat_command(""), "No runs.")
+            self.assertIn("usage", cli.chat_command("cancel r1").lower())

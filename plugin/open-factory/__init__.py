@@ -21,6 +21,7 @@ def register(ctx):
         setup_fn=cli.register_cli,
         handler_fn=cli.handle,
     )
+    ctx.register_command("factory", cli.chat_command, description="Show Open Factory runs", args_hint="status")
     ctx.register_tool(
         name="factory_ping",
         toolset=tools.TOOLSET,
