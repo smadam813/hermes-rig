@@ -217,6 +217,9 @@ class Runtime:
         if a["state"] == "handed_off":
             return {**out, "mode": "complete", "instructions": prompts.complete_instructions(bool(a["final"]))}
         if a["kind"] not in ("work", "route"):
+            if a["kind"] == "spawn":
+                return {**out, "mode": "single", "task": a["note"], "can_spawn": self._spawnable(compiled, a["worker"]),
+                        "instructions": prompts.spawned_task_instructions()}
             return {**out, "mode": "single", "can_spawn": self._spawnable(compiled, a["worker"]),
                     "instructions": prompts.single_instructions()}
         bp = compiled.blueprint
@@ -300,8 +303,10 @@ class Runtime:
             return result
         try:
             return self._start_spawned(result)
-        except Exception as exc:  # a tool handler never raises
-            return _internal(exc)
+        except Exception:  # the assignment is stored: the next materialize creates the task
+            log_exception(f"spawn of {result.worker} in run {result.run_id}: board step failed")
+            return {"result": "spawn_queued", "worker": result.worker,
+                    "instructions": prompts.spawn_queued_instructions(result.worker)}
 
     def _spawn(self, c, run, a, compiled, worker, prompt):
         if compiled.blueprint is not None:
@@ -323,9 +328,10 @@ class Runtime:
         self.materialize(spawned.run_id)
         with self.store.tx() as c:
             child = one(c, "SELECT task_id FROM assignments WHERE id=?", spawned.assignment_id)["task_id"]
-            board = one(c, "SELECT board FROM runs WHERE id=?", spawned.run_id)["board"]
-        if child is None:
-            raise RunError("unknown_run", f"The task for {spawned.worker} was not created.")
+            run = one(c, "SELECT board, status FROM runs WHERE id=?", spawned.run_id)
+            board = run["board"]
+        if child is None:   # the run was paused or cancelled meanwhile, so no task was made
+            return prompts.rejection("run_not_active", status=run["status"])
         self.board.link(board, child, spawned.caller_task)
         return {"result": "spawned", "task": child, "worker": spawned.worker,
                 "instructions": prompts.spawned_instructions(spawned.worker)}
@@ -613,6 +619,10 @@ class Runtime:
             run = one(c, "SELECT * FROM runs WHERE id=?", a["run_id"])
             if run["status"] not in ACTIVE_RUN:
                 return
+            if a["kind"] in ("single", "spawn") and one(
+                    c, "SELECT 1 AS x FROM assignments WHERE run_id=? AND kind='spawn' "
+                       "AND state NOT IN ('finished', 'abandoned')", run["id"]) is not None:
+                return   # waiting for a spawned worker's result: a dependency wait, not a stop
             self._pause(c, run["id"], f"task {task_id} was blocked: {reason}")
 
     def _pause(self, c, run_id: str, reason: str) -> None:

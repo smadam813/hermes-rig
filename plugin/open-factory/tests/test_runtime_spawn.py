@@ -87,6 +87,67 @@ class Spawn(TmpDirMixin, unittest.TestCase):
         s = self.rt.status(child, "of-demo-helper")
         self.assertEqual((s["mode"], s["can_spawn"]), ("single", ["peer"]))
 
+    def status_of(self):
+        with self.store.tx() as c:
+            return one(c, "SELECT status FROM runs WHERE id=?", self.run_id)["status"]
+
+    def test_waiting_for_a_spawned_child_does_not_pause_the_run(self):
+        child = self.spawn_as_foreman("helper")["task"]
+        self.rt.task_blocked(self.foreman_task, "waiting")
+        self.assertEqual(self.status_of(), "running")
+        self.fake.tasks[self.foreman_task]["status"] = "blocked"
+        self.rt.reconcile()
+        self.assertEqual(self.status_of(), "running")
+        self.rt.task_blocked(child, "waiting")   # a child that waits too
+        self.assertEqual(self.status_of(), "running")
+
+    def test_a_block_without_a_spawned_child_still_pauses(self):
+        self.rt.task_blocked(self.foreman_task, "stuck")
+        self.assertEqual(self.status_of(), "paused")
+
+    def test_a_block_after_all_children_finished_pauses(self):
+        child = self.spawn_as_foreman("helper")["task"]
+        self.rt.task_completed(child, "x")
+        self.rt.task_blocked(self.foreman_task, "stuck")
+        self.assertEqual(self.status_of(), "paused")
+
+    def test_spawned_worker_status_carries_its_task(self):
+        child = self.spawn_as_foreman("helper", "look up the thing")["task"]
+        s = self.rt.status(child, "of-demo-helper")
+        self.assertEqual(s["task"], "look up the thing")
+        self.assertIn("only", s["instructions"])
+        self.assertIn("summary", s["instructions"])
+        self.assertNotIn("task", self.rt.status(self.foreman_task, "of-demo-foreman"))
+
+    def test_a_board_failure_after_the_store_write_is_not_a_failure(self):
+        def boom(*a, **k):
+            raise RuntimeError("board down")
+        self.fake.create_task = boom
+        r = self.spawn_as_foreman("helper")
+        self.assertEqual((r["result"], r["worker"]), ("spawn_queued", "helper"))
+        self.assertIn("not spawn again", r["instructions"])
+        with self.store.tx() as c:
+            self.assertEqual(len(rows(c, "SELECT * FROM assignments WHERE kind='spawn'")), 1)
+
+    def test_spawn_when_the_run_was_paused_meanwhile_is_rejected(self):
+        real = self.rt.materialize
+        def pause_then_materialize(run_id):
+            with self.store.tx() as c:
+                c.execute("UPDATE runs SET status='paused' WHERE id=?", (run_id,))
+            return real(run_id)
+        self.rt.materialize = pause_then_materialize
+        r = self.spawn_as_foreman("helper")
+        self.assertEqual((r["result"], r["error"]), ("rejected", "run_not_active"))
+
+    def test_a_spawn_still_open_when_the_single_completes_is_left_alone(self):
+        child = self.spawn_as_foreman("helper")["task"]
+        self.rt.task_completed(self.foreman_task, "done")
+        self.assertEqual(self.status_of(), "done")
+        with self.store.tx() as c:
+            self.assertEqual(one(c, "SELECT state FROM assignments WHERE task_id=?", child)["state"], "active")
+        self.rt.task_completed(child, "late")
+        self.assertEqual(self.status_of(), "done")
+
     def test_a_task_outside_a_run_cannot_spawn(self):
         self.assertEqual(self.rt.spawn("nope", "of-demo-foreman", "helper", "go")["error"], "not_in_run")
 

@@ -151,6 +151,16 @@ def spawned_instructions(worker: str) -> str:
             "kind `dependency`; this task will be run again with the result in its context.")
 
 
+def spawned_task_instructions() -> str:
+    return ("Do only the task under `task`, not the whole request. When it is done, call kanban_complete with "
+            "the result as the summary; the worker that started you reads it.")
+
+
+def spawn_queued_instructions(worker: str) -> str:
+    return (f"Worker `{worker}` is queued and its task will be created shortly. Do not spawn again. To wait for "
+            "its result, call kanban_block with kind `dependency`.")
+
+
 def complete_instructions(final: bool) -> str:
     if final:
         return run_complete_instructions()
