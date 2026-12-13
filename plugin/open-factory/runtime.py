@@ -57,7 +57,7 @@ def log_exception(context: str) -> None:
 
 
 def _internal(exc: Exception) -> dict:
-    return {"result": "error", "error": "internal",
+    return {"result": "rejected", "error": "internal",
             "message": f"The factory tool failed ({type(exc).__name__}: {exc}); stop and report this."}
 
 
@@ -573,12 +573,26 @@ class Runtime:
             info = self.board.show(run["board"], a["task_id"])
             if info.status == "done":
                 self.task_completed(a["task_id"], info.summary)
+            elif info.status == "blocked" and a["state"] == "active" and self._answered_not_unblocked(a):
+                self.board.unblock(run["board"], a["task_id"])   # `answer` committed, then never reached the board
             elif info.status == "blocked" and a["state"] != "gated":   # a gated task waits at its gate
                 self.task_blocked(a["task_id"], "found blocked")
             elif info.status == "archived":
                 with self.store.tx() as c:
                     if one(c, "SELECT status FROM runs WHERE id=?", run_id)["status"] in ACTIVE_RUN:
                         self._pause(c, run_id, f"task {a['task_id']} was archived")
+
+    def _answered_not_unblocked(self, a) -> bool:
+        """The latest gate on the assignment's stage visit is answered: a blocked task is still waiting for the
+        unblock that follows an answer (store first, board second), not stuck."""
+        if a["kind"] != "work":
+            return False
+        with self.store.tx() as c:
+            visit = self._latest_visit(c, a["run_id"], a["stage"])
+            if visit is None or visit["state"] != "active":
+                return False
+            gate = one(c, "SELECT state FROM gates WHERE visit_id=? ORDER BY id DESC LIMIT 1", visit["id"])
+        return gate is not None and gate["state"] == "answered"
 
 
 _default: Runtime | None = None

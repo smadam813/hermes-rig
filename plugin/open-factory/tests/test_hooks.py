@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -96,6 +97,13 @@ class Hooks(TmpDirMixin, unittest.TestCase):
             self.assertEqual(hooks.prompt_section(info), prompts.SECTION)
         self.assertLessEqual(len(prompts.SECTION), 4000)
         self.assertTrue(prompts.SECTION.startswith("You are working inside an Open Factory run."))
+
+    def test_prompt_section_reads_while_another_process_writes(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t1"}), self.store.tx():   # a writer holds the lock
+            started = time.monotonic()
+            self.assertEqual(hooks.prompt_section({}), prompts.SECTION)
+            self.assertLess(time.monotonic() - started, 5)
 
     def test_tick_runs_reconcile_at_most_once_per_interval(self):
         self.start()

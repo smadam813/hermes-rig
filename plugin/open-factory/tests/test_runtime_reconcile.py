@@ -2,6 +2,7 @@ import textwrap
 import unittest
 
 import paths
+from board import BoardError
 from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
 from runtime import Runtime
 from store import one, rows
@@ -82,6 +83,40 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
         with self.store.tx() as c:
             self.assertEqual(one(c, "SELECT state FROM gates")["state"], "open")
             self.assertEqual(one(c, "SELECT state FROM assignments WHERE task_id='t1'")["state"], "gated")
+
+    def test_reconcile_finishes_an_unblock_the_answer_did_not_reach(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+
+        def unreachable(board, task_id):
+            raise BoardError("board unreachable")
+
+        self.fake.unblock = unreachable
+        with self.assertRaises(BoardError):
+            self.rt.answer(self.run_id, "customers")
+        del self.fake.unblock   # the board is reachable again
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.rt.reconcile()
+        run = self.run_row()
+        self.assertEqual((run["status"], run["pause_reason"]), ("running", None))
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.assertEqual([c for c in self.fake.calls if c[0] == "unblock"], [("unblock", "of-demo", "t1")])
+        with self.store.tx() as c:
+            self.assertEqual(one(c, "SELECT state FROM gates")["state"], "answered")
+
+    def test_reconcile_logs_a_failed_unblock_and_does_not_pause(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+
+        def unreachable(board, task_id):
+            raise BoardError("board unreachable")
+
+        self.fake.unblock = unreachable
+        with self.assertRaises(BoardError):
+            self.rt.answer(self.run_id, "customers")
+        self.rt.reconcile()
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertIn("board unreachable", (paths.home() / "plugin.log").read_text(encoding="utf-8"))
 
     def test_reconcile_pauses_on_an_archived_task(self):
         self.start()

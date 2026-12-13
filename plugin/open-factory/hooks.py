@@ -102,7 +102,7 @@ def prompt_section(info=None, **_kw) -> str:
         task_id = os.environ.get("HERMES_KANBAN_TASK")
         if not task_id or not paths.db_path().exists():
             return ""
-        with runtime_mod.default_runtime().store.tx() as c:
+        with runtime_mod.default_runtime().store.read() as c:
             found = one(c, "SELECT 1 FROM assignments WHERE task_id=?", task_id)
         return prompts.SECTION if found is not None else ""
     except Exception:

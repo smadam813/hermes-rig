@@ -63,6 +63,16 @@ class Store:
         finally:
             c.close()
 
+    @contextmanager
+    def read(self):
+        """A read-only connection: plain SELECTs, no write lock, so it never waits for a writer (WAL)."""
+        c = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        c.row_factory = sqlite3.Row
+        try:
+            yield c
+        finally:
+            c.close()
+
 
 def insert(c, table: str, **fields) -> int:
     marks = ", ".join("?" * len(fields))

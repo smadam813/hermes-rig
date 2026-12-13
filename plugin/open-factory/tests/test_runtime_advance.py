@@ -343,6 +343,13 @@ class Advance(TmpDirMixin, unittest.TestCase):
         self.assertEqual(len(self.fake.tasks), 1)
         self.assertEqual(self.run_row()["status"], "cancelled")
 
+    def test_internal_error_is_a_rejection(self):
+        self.start(LINEAR)
+        self.rt._compiled = lambda factory: (_ for _ in ()).throw(RuntimeError("boom"))
+        r = self.rt.status("t1", F)
+        self.assertEqual((r["result"], r["error"]), ("rejected", "internal"))
+        self.assertIn("boom", r["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
