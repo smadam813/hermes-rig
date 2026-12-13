@@ -166,6 +166,8 @@ def _apply(args: argparse.Namespace) -> int:
         print(f"FAILED: {errors} problem(s) must be fixed.")
         return 1
     print(f"Applied {compiled.name}: {len(compiled.profiles)} worker profile(s), board {compiled.board}.")
+    for item in compiled.schedules:
+        print(f"Scheduled {item['job']} ({item['schedule']}, UTC) for automation '{item['automation']}'.")
     return 0
 
 

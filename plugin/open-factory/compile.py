@@ -5,13 +5,13 @@ import os
 import shutil
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ruamel.yaml import YAML
 
 try:
-    from . import paths, repos
+    from . import automations, paths, repos
     from .blueprint import Blueprint, parse_blueprint
     from .loader import FactoryTree, load_tree
     from .resolve import ResolvedFactory, resolve, slug as slugify
@@ -19,6 +19,7 @@ try:
     from .support import model_for, model_id
     from .validate import Validation, validate_path
 except ImportError:
+    import automations
     import paths
     import repos
     from blueprint import Blueprint, parse_blueprint
@@ -55,6 +56,7 @@ class Compiled:
     checkout: list[str]               # "owner/name" keys every run gets a worktree of
     skills: dict[str, list[str]]      # worker name -> skill names installed
     tree_dir: Path
+    schedules: list[dict] = field(default_factory=list)   # {"job", "automation", "schedule"} per cron job
     blueprint: Blueprint | None = None
     resolved: ResolvedFactory | None = None
     tree: FactoryTree | None = None   # set by apply and load_compiled; never written to compiled.json
@@ -278,14 +280,17 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     for location in repo_paths.values():
         repos.ensure_repo(Path(location))
 
+    jobs, _ = automations.plan(tree, slug)
+    schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in jobs]
     compiled = Compiled(slug=slug, name=resolved.name, board=board_slug, source=str(path.resolve()),
                         applied_at=time.time(), profiles=names, models=models, repos=repo_paths,
-                        checkout=checkout, skills=skills, tree_dir=tree_dir, blueprint=v.blueprint, resolved=resolved,
+                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=schedules, blueprint=v.blueprint, resolved=resolved,
                         tree=tree)
     data = {k: val for k, val in asdict(compiled).items() if k not in ("tree_dir", "blueprint", "resolved", "tree")}
     tmp = factory_dir / "compiled.json.tmp"
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, factory_dir / "compiled.json")
+    automations.sync(jobs, factory_slug=slug, board=board, scripts_dir=paths.scripts_dir())
     return compiled
 
 
@@ -318,6 +323,7 @@ def remove(slug: str, *, board, store: Store, force: bool = False) -> None:
         raise KeyError(slug)
     if not force:
         _refuse_active(store, slug, "remove it")
+    automations.clear(slug, board=board, scripts_dir=paths.scripts_dir())
     for profile in data.get("profiles", {}).values():
         board.delete_profile(profile)
     board.remove_board(data["board"])

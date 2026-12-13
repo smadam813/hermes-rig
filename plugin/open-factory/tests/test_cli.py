@@ -29,6 +29,14 @@ class FactoryCommands(TmpDirMixin, unittest.TestCase):
         self.assertIn("Honoured", out)
         self.assertIn("Applied demo: 1 worker profile(s), board of-demo.", out)
 
+    def test_apply_prints_scheduled_jobs(self):
+        body = ("---\ntriggers:\n  - {provider: schedule, event: cron_fired, "
+                "schedule: {name: 'main', cron: '0 2 * * *'}}\n---\nDo the thing.\n")
+        root = make_tree(self.tmp, {"automations/nightly/automation.md": body})
+        code, out, err = run_cli(["apply", str(root)], board=FakeBoard())
+        self.assertEqual(code, 0, err)
+        self.assertIn("Scheduled of-demo.nightly.main (0 2 * * *, UTC) for automation 'nightly'.", out)
+
     def test_apply_invalid_exits_1_and_not_a_factory_exits_2(self):
         bad = make_tree(self.tmp, {"workers/foreman/worker.md": "---\nworkerRole: 5\n---\nx\n"})
         code, out, _ = run_cli(["apply", str(bad)], board=FakeBoard())
