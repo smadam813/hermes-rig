@@ -1,6 +1,7 @@
 import textwrap
 import unittest
 
+from board import BoardError
 from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
 from runtime import MAX_REQUEUES, NO_ANSWER, RunError, Runtime
 from store import one, rows
@@ -231,6 +232,110 @@ class Control(TmpDirMixin, unittest.TestCase):
         self.complete("t1")
         self.assertEqual(self.assignments(), [("t1", "finished"), ("t2", "active")])
         self.assertEqual(self.fake.tasks["t2"]["assignee"], A)
+
+    def test_resume_after_an_archived_predecessor_queues_the_next_task_without_a_parent(self):
+        self.start(HANDOFF)
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="x")["result"], "handoff")
+        self.fake.archive("of-demo", ["t1"])
+        self.rt.reconcile()
+        run = self.run_row()
+        self.assertEqual((run["status"], run["pause_reason"]), ("paused", "task t1 was archived"))
+        self.rt.resume(self.run_id)
+        self.assertEqual(list(self.fake.tasks), ["t1", "t2"])
+        self.assertEqual((self.fake.tasks["t2"]["parent"], self.fake.tasks["t2"]["status"]), (None, "ready"))
+        self.assertEqual(self.fake.tasks["t2"]["assignee"], A)
+        self.assertEqual(self.assignments(), [("t1", "finished"), ("t2", "active")])
+        run = self.run_row()
+        self.assertEqual((run["status"], run["pause_reason"]), ("running", None))
+        self.rt.reconcile()   # the archived predecessor does not pause the run again
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertEqual(self.rt.advance("t2", A)["result"], "run_complete")
+
+    def strict_unblock(self):
+        """Like `hermes kanban unblock`: unblocking a task that is not blocked fails."""
+        real_unblock = self.fake.unblock
+
+        def unblock(board, task_id):
+            if self.fake.tasks[task_id]["status"] != "blocked":
+                raise BoardError(f"task {task_id} is not blocked")
+            real_unblock(board, task_id)
+
+        self.fake.unblock = unblock
+
+    def test_resume_leaves_the_unblock_to_an_answer_that_landed_meanwhile(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        self.strict_unblock()
+        real_show = self.fake.show
+
+        def show(board, task_id):   # resume reads the task blocked, then `hermes factory answer` lands
+            self.fake.show = real_show
+            info = real_show(board, task_id)
+            self.rt.answer(self.run_id, "customers")
+            return info
+
+        self.fake.show = show
+        self.rt.resume(self.run_id)
+        self.assertEqual([c for c in self.fake.calls if c[0] == "unblock"], [("unblock", "of-demo", "t1")])
+        self.assertNotIn(("comment", "of-demo", "t1", "Run resumed."), self.fake.calls)
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.assertEqual(self.assignments(), [("t1", "active")])
+        self.assertEqual(self.run_row()["status"], "running")
+        with self.store.tx() as c:
+            self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")],
+                             [("answered", "customers")])
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "run_complete")
+
+    def test_answer_succeeds_when_resume_unblocked_its_task_first(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        self.strict_unblock()
+        real_comment = self.fake.comment
+
+        def comment(board, task_id, text):   # the answer is stored; resume runs before its board steps
+            self.fake.comment = real_comment
+            self.rt.resume(self.run_id)
+            real_comment(board, task_id, text)
+
+        self.fake.comment = comment
+        self.assertEqual(self.rt.answer(self.run_id, "customers"), "g")
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.assertEqual(self.assignments(), [("t1", "active")])
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "run_complete")
+
+    def test_resume_succeeds_when_its_task_was_unblocked_meanwhile(self):
+        self.start(LINEAR)
+        self.fake.block("of-demo", "t1", "model crashed")
+        self.rt.task_blocked("t1", "model crashed")
+        self.strict_unblock()
+        real_show = self.fake.show
+
+        def show(board, task_id):   # resume reads the task blocked, then someone else unblocks it
+            self.fake.show = real_show
+            info = real_show(board, task_id)
+            self.fake.tasks[task_id]["status"] = "ready"
+            return info
+
+        self.fake.show = show
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.assignments(), [("t1", "active")])
+        self.assertEqual(self.run_row()["status"], "running")
+
+    def test_answer_still_fails_when_its_unblock_fails_and_the_task_stays_blocked(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+
+        def unreachable(board, task_id):
+            raise BoardError("board unreachable")
+
+        self.fake.unblock = unreachable
+        with self.assertRaises(BoardError):
+            self.rt.answer(self.run_id, "customers")
 
     def test_resume_requires_a_paused_run(self):
         self.start(LINEAR)

@@ -27,14 +27,18 @@ except ImportError:
     from store import Store, event, insert, one, rows, update
     from support import load_settings
 
-__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RETRY_NOTE", "RunError", "Runtime", "default_runtime",
-           "log_exception"]
+__all__ = ["GATE_BLOCK_GRACE", "MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RETRY_NOTE", "RunError", "Runtime",
+           "default_runtime", "log_exception"]
 
 MAX_REQUEUES = 2   # rule 9: a stage that ends without a legal advance is queued again at most this often
 ACTIVE_RUN = ("running", "waiting")
 NO_ANSWER = "(unblocked without an answer)"   # a gated task was unblocked with no comment from a person
 BLOCK_REASON_CHARS = 200
 FINISHED_RUN = ("done", "cancelled")
+# Seconds a newly opened gate is left alone before a missing gate_blocked event means its block failed: until
+# then the tool call that opened it may still be commenting and blocking. Mirrors hooks.RECONCILE_EVERY (hooks
+# imports this module, so it cannot be imported from there).
+GATE_BLOCK_GRACE = 60.0
 RETRY_NOTE = "This stage is being retried after the run was paused."
 
 
@@ -408,9 +412,16 @@ class Runtime:
                    gate_id) is not None
 
     def _unblocked_gate(self, c, run_id: str):
-        """The run's open gate, if the board never blocked a task for it (the block failed after the commit)."""
+        """The run's open gate, if the board never blocked a task for it (the block failed after the commit).
+
+        A gate opened less than GATE_BLOCK_GRACE ago is not reported: the call that opened it may still be
+        commenting and blocking, and blocking it a second time would race that call."""
         gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
-        return gate if gate is not None and not self._gate_was_blocked(c, gate["id"]) else None
+        if gate is None or self._gate_was_blocked(c, gate["id"]):
+            return None
+        if gate["opened_at"] is not None and gate["opened_at"] > self.now() - GATE_BLOCK_GRACE:
+            return None
+        return gate
 
     @staticmethod
     def _latest_gate(c, visit_id: int, name: str):
@@ -503,8 +514,18 @@ class Runtime:
             task_id = self._record_answer(c, gate, text)
         if task_id is not None:
             self.board.comment(run["board"], task_id, f"Gate {gate['name']} answer: {text}")
-            self.board.unblock(run["board"], task_id)
+            self._unblock(run["board"], task_id, f"answer for run {run_id}")
         return gate["name"]
+
+    def _unblock(self, board: str, task_id: str, context: str) -> None:
+        """Unblock a task. A failure on a task the board no longer shows blocked (a racing `answer` or `resume`
+        unblocked it first) is logged, not raised: the task is where it should be."""
+        try:
+            self.board.unblock(board, task_id)
+        except BoardError:
+            if self.board.show(board, task_id).status == "blocked":
+                raise
+            log_exception(f"{context}: unblock of task {task_id} failed, but it is no longer blocked")
 
     def _settle_from_comments(self, task_id: str) -> None:
         """A gated task is running again or finished: a person answered on the board (comment, then unblock).
@@ -739,9 +760,10 @@ class Runtime:
     def resume(self, run_id: str) -> None:
         """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
 
-        A task still blocked at its open gate goes back to waiting for its answer. A gate left open by the pause
-        whose task is no longer blocked is settled the way a person's unblock settles it: from their comments.
-        A run whose final task already handed off is done."""
+        A task still blocked at an open gate the board blocked it for goes back to waiting for its answer. A gate
+        left open by the pause whose task is no longer blocked is settled the way a person's unblock settles it:
+        from their comments. A run whose final task already handed off is done. A pending assignment whose
+        predecessor was archived no longer waits for it."""
         with self.store.read() as c:
             run = self._paused(c, run_id)
             a = self._resume_target(c, run_id)
@@ -755,17 +777,22 @@ class Runtime:
         if settles and not blocked:
             answer = self._person_answer(run, gate, info) if info is not None and a["task_id"] else NO_ANSWER
         now = self.now()
+        unblock = blocked
         with self.store.tx() as c:   # store first ...
             self._paused(c, run_id)
             a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"]) if a is not None else None
+            was_open = gate is not None
             gate = one(c, "SELECT * FROM gates WHERE id=?", gate["id"]) if gate is not None else None
             gate_open = gate is not None and gate["state"] == "open"
+            if was_open and not gate_open:   # `answer` landed since the read: it unblocks the task itself
+                unblock = False
             if a is not None and a["state"] == "handed_off" and a["final"] and not blocked:
                 update(c, "assignments", a["id"], state="finished")
                 update(c, "runs", run_id, status="done", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_done", task=a["task_id"], summary=None)
                 return
-            if gate_open and blocked and a["task_id"] and a["state"] in ("active", "gated"):
+            if (gate_open and blocked and self._gate_was_blocked(c, gate["id"]) and a["task_id"]
+                    and a["state"] in ("active", "gated")):
                 update(c, "assignments", a["id"], state="gated")   # still waiting at its gate: leave it there
                 update(c, "runs", run_id, status="waiting", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_resumed", task=None)
@@ -773,6 +800,11 @@ class Runtime:
             if gate_open and answer is not None:
                 self._record_answer(c, gate, answer)
                 a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"]) if a is not None else None
+            if a is not None and a["state"] == "pending" and info is not None and info.status == "archived":
+                # its predecessor will never finish: queue it now, with no parent, and close the predecessor
+                update(c, "assignments", a["id"], after_task=None)
+                c.execute("UPDATE assignments SET state='finished' WHERE run_id=? AND task_id=? AND state='handed_off'",
+                          (run_id, a["after_task"]))
             if blocked:
                 if a["task_id"] and a["state"] in ("active", "gated"):
                     update(c, "assignments", a["id"], state="active")
@@ -783,10 +815,10 @@ class Runtime:
                 insert(c, "assignments", run_id=run_id, kind=a["kind"], worker=a["worker"], scope=a["scope"],
                        stage=a["stage"], attempt=1, state="pending", after_task=None, note=note, created_at=now)
             update(c, "runs", run_id, status="running", pause_reason=None, updated_at=now)
-            event(c, run_id, "run_resumed", task=watched if blocked else None)
-        if blocked:   # ... board second
+            event(c, run_id, "run_resumed", task=watched if unblock else None)
+        if unblock:   # ... board second
             self.board.comment(run["board"], watched, "Run resumed.")
-            self.board.unblock(run["board"], watched)
+            self._unblock(run["board"], watched, f"resume of run {run_id}")
         self.materialize(run_id)
 
     def cancel(self, run_id: str) -> None:

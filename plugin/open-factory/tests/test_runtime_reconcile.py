@@ -4,7 +4,7 @@ import unittest
 import paths
 from board import BoardError
 from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
-from runtime import Runtime
+from runtime import GATE_BLOCK_GRACE, Runtime
 from store import one, rows
 
 F = "of-demo-foreman"
@@ -35,7 +35,8 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
         files = {"workers/a/worker.md": WORKER,
                  "factory.yaml": MINIMAL_FACTORY + "blueprint:\n" + textwrap.indent(textwrap.dedent(blueprint), "  ")}
         _, self.fake, self.store, settings = apply_tree(self, make_tree(self.tmp, files))
-        self.rt = Runtime(self.store, self.fake, settings)
+        self.clock = 1000.0
+        self.rt = Runtime(self.store, self.fake, settings, now=lambda: self.clock)
         self.run_id = self.rt.start_run("demo", "build it")
         return self.run_id
 
@@ -129,6 +130,9 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["error"], "internal")
         self.fake.block = real_block
         self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.rt.reconcile()   # within the grace period its own block may still be on the way
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.clock += GATE_BLOCK_GRACE + 1
         self.rt.reconcile()
         self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
         self.assertEqual(self.run_row()["status"], "waiting")
@@ -137,6 +141,24 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
             self.assertIsNotNone(one(c, "SELECT * FROM events WHERE kind='gate_blocked'"))
         self.rt.reconcile()   # blocked now: nothing more to do
         self.assertEqual(len([c for c in self.fake.calls if c[0] == "block"]), 1)
+
+    def test_reconcile_leaves_a_gate_whose_block_is_on_the_way_alone(self):
+        self.start(GATED)
+        real_comment = self.fake.comment
+
+        def comment(board, task_id, text):   # reconcile lands between the gate's commit and its block
+            self.fake.comment = real_comment
+            self.clock += GATE_BLOCK_GRACE - 1
+            self.rt.reconcile()
+            real_comment(board, task_id, text)
+
+        self.fake.comment = comment
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "gate_opened")
+        self.assertEqual([c[0] for c in self.fake.calls if c[0] in ("comment", "block")], ["comment", "block"])
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.assertEqual(self.run_row()["status"], "waiting")
+        with self.store.tx() as c:
+            self.assertEqual(len(rows(c, "SELECT * FROM events WHERE kind='gate_blocked'")), 1)
 
     def test_reconcile_pauses_on_an_archived_task(self):
         self.start()

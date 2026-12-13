@@ -1,8 +1,9 @@
 import textwrap
+import time
 import unittest
 
 from helpers import EXAMPLES, MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
-from runtime import MAX_REQUEUES, NO_ANSWER, RunError, Runtime
+from runtime import GATE_BLOCK_GRACE, MAX_REQUEUES, NO_ANSWER, RunError, Runtime
 from store import one, rows
 
 F = "of-demo-foreman"
@@ -392,11 +393,18 @@ class Gates(TmpDirMixin, unittest.TestCase):
 
         self.fake.block = block
 
+    def later(self):
+        """The grace period after a gate opens has passed: a gate the board never blocked is blocked again."""
+        self.rt.now = lambda: time.time() + GATE_BLOCK_GRACE + 1
+
     def test_a_failed_block_does_not_let_the_gate_pass(self):
         self.start()
         self.fail_next_block()
         self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["error"], "internal")
         self.assertEqual(self.fake.tasks["t1"]["status"], "ready")   # the board never blocked it
+        self.assertEqual(self.rt.status("t1", F)["result"], "ok")   # within the grace period: not yet asked again
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.later()
         r = self.rt.status("t1", F)
         self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
         self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
@@ -418,6 +426,7 @@ class Gates(TmpDirMixin, unittest.TestCase):
         self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
         self.assertEqual(self.assignment("t1")["state"], "abandoned")
         self.assertEqual(self.assignment("t2")["state"], "active")
+        self.later()
         r = self.rt.status("t2", F)   # the next task asks the open gate's question again
         self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
         self.assertEqual(self.fake.tasks["t2"]["status"], "blocked")
@@ -433,9 +442,47 @@ class Gates(TmpDirMixin, unittest.TestCase):
             c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
         self.rt.resume(self.run_id)
         self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+        self.later()
         r = self.rt.status("t2", F)
         self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
         self.assertEqual(self.fake.tasks["t2"]["status"], "blocked")
+
+    def test_a_parallel_tool_call_does_not_block_a_gate_whose_block_is_on_the_way(self):
+        self.start()
+        real_comment = self.fake.comment
+        seen = []
+
+        def comment(board, task_id, text):   # the same agent's next tool call lands before the block
+            self.fake.comment = real_comment
+            seen.append(self.rt.status("t1", F))
+            real_comment(board, task_id, text)
+
+        self.fake.comment = comment
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["result"], "gate_opened")
+        self.assertEqual(seen[0]["result"], "ok", seen)
+        self.assertEqual(len(self.board_calls("comment")), 1)
+        self.assertEqual(len(self.board_calls("block")), 1)
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+
+    def test_resume_unblocks_a_task_blocked_for_its_own_reason_at_a_gate_the_board_never_blocked(self):
+        self.start()
+        self.fail_next_block()
+        self.rt.advance("t1", F, to="two", outputs="o")
+        self.fake.block("of-demo", "t1", "the worker is stuck")   # not the gate's block
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        calls = len(self.fake.calls)
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.fake.calls[calls:], [("comment", "of-demo", "t1", "Run resumed."),
+                                                   ("unblock", "of-demo", "t1")])
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertEqual(self.assignment("t1")["state"], "active")
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+        self.later()
+        r = self.rt.status("t1", F)   # the next tool call asks the gate again
+        self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.assertEqual(self.run_row()["status"], "waiting")
 
     def test_paused_run_materializes_nothing(self):
         self.start(CHILD)
