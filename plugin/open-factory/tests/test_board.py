@@ -5,6 +5,25 @@ from board import Board, BoardError, Comment
 from helpers import FakeBoard
 
 
+LISTING = """
+┌──────────────┐
+│ Scheduled Jobs (profile: default) │
+└──────────────┘
+
+  a980e5122f36 [paused]
+    Name:      of-demo.tick.weekly
+    Schedule:  0 9 * * 1
+    Script:    of-demo.tick.sh
+
+  0d43e4bf0f19 [active]
+    Name:      of-demo.tick.weekly
+    Schedule:  every 60m
+
+  c187008a8a73 [active]
+    Schedule:  every 90m
+"""
+
+
 class Recorder:
     def __init__(self, *replies):
         self.replies = list(replies)
@@ -70,6 +89,83 @@ class BoardCommands(unittest.TestCase):
         self.assertEqual(fake.show("b", tid).sessions, ["s1"])
         self.assertEqual(fake.export_session("a", "s1")["messages"][0]["content"], "hi")
         self.assertIsNone(fake.export_session("a", "nope"))
+
+    def test_cron_jobs_reads_ids_and_names(self):
+        run = Recorder((0, LISTING, ""))
+        self.assertEqual(Board(run).cron_jobs(), [("a980e5122f36", "of-demo.tick.weekly"),
+                                                  ("0d43e4bf0f19", "of-demo.tick.weekly"),
+                                                  ("c187008a8a73", "")])
+        self.assertEqual(run.calls[0][0], ["hermes", "cron", "list", "--all"])
+
+    def test_cron_jobs_empty_listing(self):
+        run = Recorder((0, "No scheduled jobs in profile 'default'.\nCreate one with ...\n", ""))
+        self.assertEqual(Board(run).cron_jobs(), [])
+
+    def test_cron_create_argv_and_id(self):
+        run = Recorder((0, "Created job: d7b9f5755386\n  Name: n\n", ""))
+        self.assertEqual(Board(run).cron_create("of-demo.tick", "0 9 * * 1", "of-demo.tick.sh"), "d7b9f5755386")
+        self.assertEqual(run.calls[0][0],
+                         ["hermes", "cron", "create", "--name", "of-demo.tick", "--no-agent",
+                          "--script", "of-demo.tick.sh", "--timezone", "UTC", "--deliver", "local",
+                          "--", "0 9 * * 1"])
+
+    def test_cron_create_failure_carries_stdout(self):
+        run = Recorder((1, "Failed to create job: Invalid cron expression '61 9 * * 1': out of range\n", ""))
+        with self.assertRaises(BoardError) as caught:
+            Board(run).cron_create("of-demo.tick", "61 9 * * 1", "of-demo.tick.sh")
+        self.assertIn("Invalid cron expression '61 9 * * 1'", str(caught.exception))
+        self.assertIn("of-demo.tick", str(caught.exception))
+
+    def test_cron_create_prefers_stderr_when_present(self):
+        run = Recorder((1, "from stdout", "from stderr"))
+        with self.assertRaises(BoardError) as caught:
+            Board(run).cron_create("n", "0 9 * * 1", "n.sh")
+        self.assertIn("from stderr", str(caught.exception))
+        self.assertNotIn("from stdout", str(caught.exception))
+
+    def test_cron_create_without_an_id_is_an_error(self):
+        with self.assertRaises(BoardError):
+            Board(Recorder((0, "something else\n", ""))).cron_create("n", "0 9 * * 1", "n.sh")
+
+    def test_cron_remove_argv(self):
+        run = Recorder((0, "", ""))
+        Board(run).cron_remove("a980e5122f36")
+        self.assertEqual(run.calls[0][0], ["hermes", "cron", "remove", "a980e5122f36"])
+
+    def test_cron_remove_failure_raises(self):
+        with self.assertRaises(BoardError) as caught:
+            Board(Recorder((1, "No job with id zz\n", ""))).cron_remove("zz")
+        self.assertIn("No job with id zz", str(caught.exception))
+
+    def test_create_task_passes_the_model(self):
+        run = Recorder((0, '{"id": "t1"}', ""))
+        Board(run).create_task("b", title="T", body="", assignee="a", workdir="/w", key="k", model="m1")
+        argv = run.calls[0][0]
+        self.assertEqual(argv[argv.index("--model") + 1], "m1")
+        self.assertLess(argv.index("--model"), argv.index("--"))
+
+    def test_create_task_without_a_model_has_no_flag(self):
+        run = Recorder((0, '{"id": "t1"}', ""))
+        Board(run).create_task("b", title="T", body="", assignee="a", workdir="/w", key="k")
+        self.assertNotIn("--model", run.calls[0][0])
+
+    def test_fakeboard_crons(self):
+        from board import BoardError as BE
+        fake = FakeBoard()
+        fake.cron_fail["61 9 * * 1"] = "Failed: out of range"
+        a = fake.cron_create("n1", "0 9 * * 1", "n1.sh")
+        b = fake.cron_create("n2", "every 1h", "n2.sh")
+        self.assertEqual((a, b), ("c1", "c2"))
+        with self.assertRaises(BE):
+            fake.cron_create("n3", "61 9 * * 1", "n3.sh")
+        self.assertEqual(fake.cron_jobs(), [("c1", "n1"), ("c2", "n2")])
+        fake.cron_remove("c1")
+        self.assertEqual(fake.cron_jobs(), [("c2", "n2")])
+        with self.assertRaises(BE):
+            fake.cron_remove("c1")
+        self.assertEqual(fake.crons["c2"], {"name": "n2", "schedule": "every 1h", "script": "n2.sh"})
+        t = fake.create_task("b", title="T", body="", assignee="a", workdir="/w", key="k", model="m1")
+        self.assertEqual(fake.tasks[t]["model"], "m1")
 
     def test_simple_commands(self):
         run = Recorder((0, "", ""))

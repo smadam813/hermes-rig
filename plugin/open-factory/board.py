@@ -1,5 +1,6 @@
-"""The only module that runs `hermes kanban` and `hermes profile`."""
+"""The only module that runs `hermes kanban`, `hermes profile` and `hermes cron`."""
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
@@ -8,6 +9,10 @@ Runner = Callable[[list[str], "str | None"], tuple[int, str, str]]  # (argv, std
 
 TIMEOUT_SECONDS = 180
 ACTOR = "open-factory"
+
+_JOB_ID_LINE = re.compile(r"^\s+([0-9a-f]{6,})\s+\[")
+_JOB_NAME_LINE = re.compile(r"^\s+Name:\s+(.*)$")
+_CREATED_LINE = re.compile(r"^Created job:\s+([0-9a-f]+)")
 
 
 class BoardError(Exception):
@@ -66,11 +71,13 @@ class Board:
         self._do(["hermes", "kanban", "boards", "rm", slug])
 
     def create_task(self, board: str, *, title: str, body: str, assignee: str, workdir: str,
-                    key: str, parent: "str | None" = None) -> str:
+                    key: str, parent: "str | None" = None, model: "str | None" = None) -> str:
         args = ["create", "--body-file", "-", "--assignee", assignee, "--workspace", f"dir:{workdir}",
                 "--idempotency-key", key, "--created-by", ACTOR, "--json"]
         if parent is not None:
             args += ["--parent", parent]
+        if model is not None:
+            args += ["--model", model]
         args += ["--", title]   # free text last, after `--`: a title like `-y` is not an option
         out = self._kanban(board, *args, stdin=body)
         try:
@@ -122,3 +129,36 @@ class Board:
 
     def delete_profile(self, name: str) -> None:
         self._do(["hermes", "profile", "delete", "-y", name])
+
+    def cron_jobs(self) -> list[tuple[str, str]]:
+        """(job id, job name) for every Hermes cron job, paused ones included; a job without a name has name ""."""
+        jobs: list[list[str]] = []
+        for line in self._do(["hermes", "cron", "list", "--all"]).splitlines():
+            found = _JOB_ID_LINE.match(line)
+            if found:
+                jobs.append([found.group(1), ""])
+                continue
+            named = _JOB_NAME_LINE.match(line)
+            if named and jobs and not jobs[-1][1]:
+                jobs[-1][1] = named.group(1).strip()
+        return [(job_id, name) for job_id, name in jobs]
+
+    def cron_create(self, name: str, schedule: str, script: str) -> str:
+        """Create a script-only job (no model call, UTC, output kept local); returns its id."""
+        argv = ["hermes", "cron", "create", "--name", name, "--no-agent", "--script", script,
+                "--timezone", "UTC", "--deliver", "local", "--", schedule]
+        rc, out, err = self._run(argv, None)
+        if rc != 0:
+            raise BoardError(f"`hermes cron create` failed for job {name} (exit {rc}): "
+                             f"{(err.strip() or out.strip())[-300:]}")
+        first = out.splitlines()[0] if out.strip() else ""
+        found = _CREATED_LINE.match(first)
+        if not found:
+            raise BoardError(f"`hermes cron create` printed no job id for job {name}: {out[-300:]}")
+        return found.group(1)
+
+    def cron_remove(self, job_id: str) -> None:
+        rc, out, err = self._run(["hermes", "cron", "remove", job_id], None)
+        if rc != 0:
+            raise BoardError(f"`hermes cron remove` failed for job {job_id} (exit {rc}): "
+                             f"{(err.strip() or out.strip())[-300:]}")

@@ -15,6 +15,10 @@ def hermes_root() -> Path:
     return Path(env) if env else home().parent
 
 
+def scripts_dir() -> Path:
+    return hermes_root() / "scripts"
+
+
 def db_path() -> Path:
     return home() / "runs.db"
 

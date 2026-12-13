@@ -141,7 +141,10 @@ class FakeBoard:
         self.calls: list[tuple] = []
         self.boards: set[str] = set()
         self.exports: dict[str, dict] = {}
+        self.crons: dict[str, dict] = {}            # job id -> {"name", "schedule", "script"}
+        self.cron_fail: dict[str, str] = {}         # schedule -> message: cron_create raises BoardError(message)
         self._next = 1
+        self._next_cron = 1
 
     def _task(self, task_id: str) -> dict:
         from board import BoardError
@@ -157,7 +160,7 @@ class FakeBoard:
         self.calls.append(("remove_board", slug))
         self.boards.discard(slug)
 
-    def create_task(self, board, *, title, body, assignee, workdir, key, parent=None):
+    def create_task(self, board, *, title, body, assignee, workdir, key, parent=None, model=None):
         self.calls.append(("create_task", board, title, body, assignee, workdir, key, parent))
         for tid, t in self.tasks.items():
             if t["key"] == key:
@@ -167,7 +170,7 @@ class FakeBoard:
         waiting = parent is not None and self._task(parent)["status"] != "done"
         self.tasks[tid] = {"board": board, "title": title, "body": body, "assignee": assignee, "workdir": workdir,
                            "key": key, "parent": parent, "status": "todo" if waiting else "ready",
-                           "summary": None, "comments": [], "sessions": []}
+                           "summary": None, "comments": [], "sessions": [], "model": model}
         return tid
 
     def show(self, board, task_id):
@@ -204,6 +207,27 @@ class FakeBoard:
 
     def delete_profile(self, name):
         self.calls.append(("delete_profile", name))
+
+    def cron_jobs(self):
+        self.calls.append(("cron_jobs",))
+        return [(job_id, job["name"]) for job_id, job in self.crons.items()]
+
+    def cron_create(self, name, schedule, script):
+        from board import BoardError
+        self.calls.append(("cron_create", name, schedule, script))
+        if schedule in self.cron_fail:
+            raise BoardError(self.cron_fail[schedule])
+        job_id = f"c{self._next_cron}"
+        self._next_cron += 1
+        self.crons[job_id] = {"name": name, "schedule": schedule, "script": script}
+        return job_id
+
+    def cron_remove(self, job_id):
+        from board import BoardError
+        self.calls.append(("cron_remove", job_id))
+        if job_id not in self.crons:
+            raise BoardError(f"no such job {job_id}")
+        del self.crons[job_id]
 
     # test helpers
     def add_session(self, task_id: str, session_id: str, messages: list[dict]) -> None:
