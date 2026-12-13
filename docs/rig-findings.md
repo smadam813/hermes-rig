@@ -296,8 +296,13 @@ ignored the protocol.
 task `t_74608c32` showed `blocked`. `hermes kanban --board of-blueprint-human-gate comment
 t_74608c32 "Customers."` then `unblock t_74608c32` (the same two steps the web UI's Kanban page
 does) took the run to `done` 20 s later; `hermes factory status r07a3c068` showed
-`Answer: Customers.` under the gate and a `write` visit for customers. The owner has not yet
-looked at the board in the web UI: that part of the plan's Step 4 is still to do.
+`Answer: Customers.` under the gate and a `write` visit for customers. 
+**In the web UI (Step 4).** With run `rbae149a5` stopped at its gate on the final code (`ac990ed`),
+the owner opened `http://localhost:9121`, found the task on board `of-blueprint-human-gate`, and
+answered the gate from the web UI (comment, then unblock). The comment, verbatim, was "the
+internal incident channel is fine". `hermes factory status rbae149a5` then showed the run `done`,
+`Answer: the internal incident channel is fine` under gate `audience-choice`, and a `write` visit
+for the internal incident channel.
 
 For the next plans (scorers, cron):
 
