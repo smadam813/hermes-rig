@@ -127,6 +127,7 @@ def complete(base_url: str, api_key: str, model: str, messages: list[dict], time
             payload = json.loads(response.read())
         content = payload["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as exc:
+        exc.close()
         raise JudgeError(f"The model server answered HTTP {exc.code}.") from exc
     except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
         # OSError covers timeouts and connection errors; urllib's URLError is one; ValueError covers bad JSON and bad URLs
