@@ -1,0 +1,6 @@
+schemaVersion: '0.1'
+name: spawn-demo
+description: A foreman with no blueprint that hands one small job to a helper and reports its answer.
+repositories: []
+workerDefaults:
+  model: auto

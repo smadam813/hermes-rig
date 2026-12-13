@@ -204,3 +204,110 @@ callbacks must work in any process, including the plugin's own `hermes kanban` s
   `kanban_decomposer`, `triage_specifier`, `review` and `profile_describer`. Before relying on
   any of them, add them to the root config and to every worker profile's config.
 - Stop conditions: none hit. Checks 1, 2 and 5 are all yes.
+
+## End-to-end: workers and blueprints
+
+Date: 2026-12-13. Same image and model as above, plugin `open-factory 0.2.0`. Scripts are in
+`rig/e2e/` (see its README); each was run from the Mac with the stack up, one at a time, and each
+removed its factory afterwards. Times are from `apply` to the final status. "Requeues" counts
+`task_requeued` events: a task that ended without `factory_advance` and was queued again.
+
+### Rig and runtime problems found on the way (fixed)
+
+The first attempts at `01-linear.sh` failed before any prompt work was possible:
+
+1. **`/workspaces` was owned by root.** `hermes factory run` failed with `PermissionError:
+   '/workspaces/runs'`: the `workspaces` volume is created root-owned and nothing gave it to the
+   `hermes` user. `config-init` now mounts the volume and runs `chown 10000:10000 /workspaces`
+   (`compose.yaml`). No unit test: this is rig setup, not plugin code.
+2. **A removed factory could not be applied again.** `hermes profile delete` leaves a record in
+   `/opt/data/profiles/.deleted/<name>`, and while it exists Hermes refuses to make that folder in
+   any Python process (an audit hook raises `FileNotFoundError: Profile '<name>' was deleted or
+   renamed; create it again with hermes profile create <name>`). A shell `mkdir` is not refused,
+   which is why the `rig/checks/` scripts never hit this.
+   The first fix ran `hermes profile create` to clear the record, then wrote the profile's files.
+   That applied, but the running gateway starts serving a profile the moment `profile create`
+   makes it ("served now by the running multiplexed gateway"), before `apply` has written the
+   plugin link and config, and that gateway kept serving it without the factory tools: the worker
+   got `Tool 'factory_status' does not exist in this session`, read the plugin's source, and
+   called the runtime from `execute_code` (which failed with `delegate_task child contexts cannot
+   mutate Kanban tasks via the CLI`, leaving the store `waiting` and the board task `running`).
+   After `docker compose restart hermes` the same profile had the tools. So `apply` now clears the
+   record itself (deletes `profiles/.deleted/<name>`, only when the folder was refused and the
+   record exists), then writes the profile as before, with the plugin link written before
+   `config.yaml` and `SOUL.md` so a gateway that notices the folder early still finds the plugin.
+   Tests: `test_reapply_after_remove_brings_a_deleted_profile_name_back`,
+   `test_refused_profile_folder_without_a_deletion_record_still_fails`. Live: a removed
+   `blueprint-linear` applied again and its worker called `factory_status` directly, with no
+   restart.
+3. **Workers could not see the factory tools.** Hermes v1.0.3 hides every plugin tool behind
+   `tool_search` / `tool_describe` / `tool_call` (`tools.tool_search.enabled: auto` by default;
+   plugin tools are always deferrable). In one run the foreman searched, did not find
+   `factory_status`, got `'factory_status' is not available in this session` from `tool_call`, and
+   blocked its own task saying the factory tools were not registered: the run paused after 87 s.
+   (Some of that run was probably problem 2 as well: its profile had just been made by `profile
+   create`.) `apply` now writes `tools.tool_search.enabled: off` into every worker profile's
+   `config.yaml`, so the factory tools are in the model's tool list from the start. Test:
+   `test_apply_writes_profile_files`.
+
+Not fixed (left for the owner to decide): the image sets `HERMES_WRITE_SAFE_ROOT=/opt/data`, so
+the `write_file` / `patch` tools refuse to write under `/workspaces/runs/<run>` (`Write denied:
+'/workspaces/runs/…/extract.md' is outside HERMES_WRITE_SAFE_ROOT`). Workers can still write
+there with `terminal` or `execute_code`, which is what they did. Adding `/workspaces` to that
+variable for the `hermes` service would let the file tools write in run worktrees; it was not
+changed here because it widens a Hermes write guard.
+
+### Results
+
+The final round ran all five scripts back to back from a clean state (every factory freshly
+removed, so every profile name had a deletion record), with the fixes above and no restart:
+
+| Script | Result | Run | Time | Requeues | Notes |
+|---|---|---|---|---|---|
+| `sh rig/e2e/01-linear.sh` | pass | `r2feff620` | 50 s | 0 | visits `extract`, `handoff`, both with outputs; one board task (the foreman carried on inline) |
+| `sh rig/e2e/02-human-gate.sh` | pass | `rf2ba3d23` | 77 s | 0 | reached `waiting` on gate `audience-choice`; after `hermes factory answer` it was `done` with `write` outputs |
+| `sh rig/e2e/03-revision-loop.sh` | pass | `rb406bd06` | 38 s | 0 | started at `draft` (facts, no draft); one `draft` and one `check` visit; `check` chose `end` |
+| `sh rig/e2e/05-spawn.sh` | pass | `r6f660f54` | 64 s | 0 | the foreman called `factory_spawn`; the `helper` task and the foreman's task both `done` |
+| `sh rig/e2e/04-multi-worker.sh` | pass (`done`) | `rf94f0741` | 442 s | 0 | 7 tasks across 4 profiles; one gate (`spec-review`) answered `Approved. Proceed.`; `human-decision` skipped |
+
+Earlier rounds, for the record:
+
+- `01-linear.sh`: attempt 1 failed at `run` (problem 1); attempt 2 failed at `apply` (problem 2);
+  attempt 3 paused after 87 s with the foreman's own block (problem 3, 0 requeues); attempts 4 and
+  5 (`KEEP=1`, before the `tool_search` fix) passed in 66 s and 100 s, the second only through the
+  `execute_code` workaround; attempt 6 (after the `tool_search` fix) passed in 51 s; attempt 7
+  (after the final problem 2 fix, re-applying a removed factory without a restart) passed in 77 s
+  with `factory_status` and two `factory_advance` calls made directly.
+- `02-human-gate.sh` passed in 79 s, `03-revision-loop.sh` in 36 s and `05-spawn.sh` in 53 s,
+  all with 0 requeues. `04-multi-worker.sh` (`KEEP=1`) reached `done` in 393 s with 0 requeues;
+  its worktree `/workspaces/runs/r7407612b/webapp` held three commits on `factory/r7407612b`
+  (`Initial commit`, `Spec: Add HELLO.md (#r7407612b)`, `Add HELLO.md`) and `HELLO.md` read
+  `hello`; `main` was untouched.
+
+No run in any round paused for missing `factory_advance` calls, so `prompts.py` was not changed.
+The worker that blocked itself (attempt 3) did so because the tools were missing, not because it
+ignored the protocol.
+
+**Answering a gate on the board instead of with `answer` (Review Focus 2).** With
+`KEEP=1 STOP_AT_GATE=1 sh rig/e2e/02-human-gate.sh` (run `r07a3c068`) stopped at the gate, the
+task `t_74608c32` showed `blocked`. `hermes kanban --board of-blueprint-human-gate comment
+t_74608c32 "Customers."` then `unblock t_74608c32` (the same two steps the web UI's Kanban page
+does) took the run to `done` 20 s later; `hermes factory status r07a3c068` showed
+`Answer: Customers.` under the gate and a `write` visit for customers. The owner has not yet
+looked at the board in the web UI: that part of the plan's Step 4 is still to do.
+
+For the next plans (scorers, cron):
+
+- Every worker profile needs `tools.tool_search.enabled: off` (apply now writes it); otherwise a
+  plugin tool must be found with `tool_search` first, which the local model does not reliably do.
+- A run takes 40 s to 7.5 min on this model; `04` (seven tasks, four profiles) is the slow one.
+- Workers write outside the stage prompt's scope when the request is vague about where: several
+  wrote notes such as `extract.md` into `/workspaces/runs/<run>/`, and one tried to save a skill
+  with `skill_manage`. Harmless here, but a scorer should not count files in the run folder as
+  outputs.
+- Removing a factory leaves `/workspaces/runs/<run>/` and the scratch repository's
+  `factory/<run>` branches in place, and the runs stay in `runs.db` (`status` lists them).
+  Nothing cleans them up yet.
+- The worker's tool output is in its profile's `state.db` (`messages` table) and `logs/agent.log`;
+  `hermes kanban log <task>` holds only the final summary. Both go when the factory is removed,
+  so keep a factory (`KEEP=1`) to debug a run.

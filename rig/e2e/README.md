@@ -1,0 +1,27 @@
+# End-to-end scripts
+
+Each script applies a factory, starts a run against the local model, follows it to the end and
+checks the result. Results are in `docs/rig-findings.md` under "End-to-end: workers and
+blueprints". Run one from the repository root with the stack up, one at a time:
+
+```bash
+docker compose up -d && sh rig/e2e/01-linear.sh
+```
+
+Each prints what it did and ends with `RESULT: pass` or `RESULT: fail`. A failure also prints
+`hermes factory status <run>` and the last 40 lines of `/opt/data/open-factory/plugin.log`.
+Each cancels its run if it is still open and removes its factory
+(`hermes factory remove <factory> --force`) unless `KEEP=1`. A run can take up to 20 minutes;
+set `TIMEOUT=<seconds>` to wait longer for each status (default 1200).
+
+| Script | Runs | Passes when |
+|---|---|---|
+| `01-linear.sh` | `blueprint-linear` with two sentences of incident notes | the run is `done`; its visits are `extract` then `handoff`, both with outputs; the board has one task for the run |
+| `02-human-gate.sh` | `blueprint-human-gate`; answers the gate with `hermes factory answer` | the run waited on gate `audience-choice`, then reached `done` with `write` outputs |
+| `03-revision-loop.sh` | `blueprint-revision-loop` with release facts and no draft | the run is `done` with at least one `draft` and one `check` visit |
+| `04-multi-worker.sh` | `product-change-implementation` against the scratch repository; answers up to 6 gates with `Approved. Proceed.` | two or more profiles had a task; the run is `done`, or `paused` after repeated missing `factory_advance` calls; the worktree is on branch `factory/<run>` |
+| `05-spawn.sh` | `factories/local/spawn-demo`: the foreman spawns `helper` | a `helper` task is `done` and the run is `done` |
+
+`KEEP=1 STOP_AT_GATE=1 sh rig/e2e/02-human-gate.sh` stops with the run waiting at its gate, so you
+can answer it from the web UI (comment on the blocked task, then unblock it). Afterwards remove
+the factory with `hermes factory remove blueprint-human-gate --force`.

@@ -111,6 +111,63 @@ are the ones to try:
 docker compose exec -u hermes hermes hermes factory validate /factories/examples-0.1/blueprint-human-gate
 ```
 
+## Run a factory
+
+Every command below runs inside the container; prefix it with
+`docker compose exec -u hermes hermes`. A factory you change on the Mac must be applied again.
+
+```bash
+hermes factory apply /factories/examples-0.1/blueprint-human-gate --allow-unenforced
+hermes factory run blueprint-human-gate "Write an incident update: search failed for 12 minutes."
+hermes factory status                  # every run: RUN  FACTORY  STATUS  STAGE  WAITING ON
+hermes factory status r1a2b3c4         # one run: request, status, and each stage visit with its outputs
+hermes factory answer r1a2b3c4 "The internal incident channel."
+hermes factory resume r1a2b3c4
+hermes factory cancel r1a2b3c4
+hermes factory list
+hermes factory remove blueprint-human-gate
+```
+
+- **apply** validates the factory, then makes one Hermes profile per worker
+  (`of-<factory>-<worker>`), a board `of-<factory>`, and a compiled copy under
+  `/opt/data/open-factory/factories/`. It refuses to overwrite a profile it did not make, and
+  refuses a factory with active runs unless you add `--force`.
+- **run** starts a run and queues its first task on the board. `--stage <name>` starts at a
+  stage other than the blueprint's start; `--json` prints the run id and its tasks.
+- **status** shows where runs are and who they wait on. `--json` gives `status`, `stage`,
+  `waiting_on`, `visits` and `pause_reason`. In chat, `/factory status` prints the table.
+- **list** shows the applied factories; **remove** deletes a factory's profiles, board and
+  compiled copy (`--force` if it still has active runs).
+
+Workers drive a run themselves with four tools the plugin gives them (`factory_status`,
+`factory_advance`, `factory_gate`, `factory_spawn`). Follow along on the web UI's Kanban page,
+board `of-<factory>`: each task's title starts with its run id.
+
+**Where runs work.** Each run gets `/workspaces/runs/<run>/`, with a git worktree of each of
+the factory's repositories on branch `factory/<run>`. The repositories themselves are scratch
+repositories under `/workspaces/repos/<owner>/<name>`, made by apply with one empty commit. They are
+local only: nothing is cloned from or pushed to GitHub, and a pull request a factory talks about
+is never opened. Models named in a factory are not used as written; `model_map` in
+`rig/config/open-factory.yaml` maps each one to the local model (validate lists the mapping
+under "Not enforced").
+
+**When a run stops short.** `status` says which of these it is:
+
+- **Waiting on a gate** (`waiting`, "a person: gate <name>"): a stage needs a person's
+  decision, and the task is blocked with the question. Answer from the terminal with
+  `hermes factory answer <run> "<answer>"`, or in the web UI: open the blocked task, add a
+  comment with the answer, then unblock it. Either way the answer is recorded and the worker
+  carries on.
+- **Paused** (`paused`, with a reason): a worker finished its task three times without
+  recording its stage with `factory_advance`, or a task was blocked for something other than
+  a gate. Read the reason and the task's log
+  (`hermes kanban --board of-<factory> log <task>`), then `hermes factory resume <run>` to
+  queue the stage again, or cancel.
+- **Cancelled**: `hermes factory cancel <run>` stops the run for good, skips any open gate,
+  and archives its unfinished tasks. Start a new run to try again.
+
+End-to-end scripts that exercise all of this against the local model are in `rig/e2e/`.
+
 ## What the container can and cannot reach
 
 - **Can:** the model server on the Mac (port 8000 only) and the public internet.
