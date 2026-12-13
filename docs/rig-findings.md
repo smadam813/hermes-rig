@@ -338,3 +338,39 @@ For the next plans (scorers, cron):
 - The worker's tool output is in its profile's `state.db` (`messages` table) and `logs/agent.log`;
   `hermes kanban log <task>` holds only the final summary. Both go when the factory is removed,
   so keep a factory (`KEEP=1`) to debug a run.
+
+## End-to-end: scorers
+
+Date: 2026-12-13. Same image and model, plugin `open-factory 0.3.0` (commit `a5c8e71`), after
+`docker compose restart hermes` and `sh rig/verify.sh` (all checks passed). The factory is
+`factories/local/scored-demo`: one stage, `answer`, run by `foreman`, and four scorers with the
+labels `good` (1) and `poor` (0), `passingScore: 0.5`, judged by the local model
+(`Qwen3.8-Flash-Next-oQ6e-mtp`).
+
+`sh rig/e2e/06-scorers.sh` passed on its first attempt: run `r8fabccab`, request "What is the
+capital of France, and on which river does it stand?". The run took 24.5 s from start to `done`
+(57 s for the whole script). The scoring pass started from the dispatch tick graded all three
+sampled scorers within 17 s of `done`, each on its first attempt (`attempts` 0, no `error`):
+
+| Scorer | Target | Recorded after `done` | State | Label | Reason, as recorded |
+|---|---|---|---|---|---|
+| `By Stage` | `stages: [answer]` | 8.6 s | scored | `good` (1.00, pass) | The recorded answer directly states that the capital of France is Paris and that it stands on the River Seine. This addresses the requested question in the answer stage. |
+| `By Worker` | `workers: [foreman]` | 13.1 s | scored | `good` (1.00, pass) | The worker answered the question directly, identifying Paris as the capital of France and the River Seine as the river on which it stands. The recorded output satisfies the requested answer stage. |
+| `Whole Run` | `scopeMode: task` | 16.9 s | scored | `good` (1.00, pass) | The agent answered both parts of the question: it identified Paris as the capital of France and the River Seine as the river on which it stands. The recorded output directly addresses the request. |
+| `Never Sampled` | `workers: [foreman]`, `samplingRate: 0` | — | skipped (`not sampled`) | — | — |
+
+`hermes factory score r8fabccab` then graded `Never Sampled` (`good`, 1.00, pass, 25.3 s after
+`done`; its reason was word for word the same as `By Worker`'s, since the judge read the same
+task's conversation with the same rubric at temperature 0) and exited 0. The rows already
+scored were left as they were.
+
+The earlier scripts, run once each straight after, with no scorers in their factories:
+`01-linear.sh` pass (`r45e9b6db`, 51 s), `02-human-gate.sh` pass (`r3d72058c`, 77 s),
+`03-revision-loop.sh` pass (`r58f08abc`, 37 s), `05-spawn.sh` pass (`r7a9dc8f8`, 50 s), all with
+0 requeues and no score rows; the times match the earlier round. The unmodified
+`examples-0.1/poteto-factory` (six scorers) applied with `--allow-unenforced`,
+`hermes factory scores poteto-factory` printed `No scores.` and exited 0, and it was removed.
+
+Nothing had to be fixed: no plugin code changed in this task, and `plugin.log` gained no entries
+during these runs. Afterwards `hermes factory list` printed `No factories applied.` and no `of-`
+profile was left.

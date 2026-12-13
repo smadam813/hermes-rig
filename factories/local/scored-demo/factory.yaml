@@ -1,0 +1,18 @@
+schemaVersion: '0.1'
+name: scored-demo
+description: One foreman answers a short question in one stage, and four scorers grade the answer.
+repositories: []
+workerDefaults:
+  model: auto
+scorerDefaults:
+  model: auto
+blueprint:
+  worker: foreman
+  start:
+    to: answer
+  stages:
+    answer:
+      worker: foreman
+      prompt: Answer the question in the request in one short paragraph. Use only what you already know; run no commands.
+      outputs: The answer text.
+      to: end
