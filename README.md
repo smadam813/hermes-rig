@@ -224,9 +224,10 @@ and prints `Scheduled <job> (<schedule>, UTC) for automation '<automation>'.` fo
 - **Re-applying** replaces the factory's jobs: every job whose name starts with
   `of-<factory>.` is removed, then the wanted ones are created, so an `@every` interval starts
   counting again.
-- **Fire one by hand** with `hermes factory run <factory> --automation <name>`. The job's script
-  runs the same command written as one `--automation=<name>` word, so a name that starts with `-`
-  still reaches it. The run's request is the automation's body, read from the applied factory.
+- **Fire one by hand** with `hermes factory run <factory> --automation=<name>`, which is what the
+  job's script runs. The `=` form is required for a name that starts with `-` and has no space
+  (`--automation -nightly` is read as an option); for other names `--automation <name>` works too.
+  The run's request is the automation's body, read from the applied factory.
 - **One open run per automation.** While the last run an automation started is `running`,
   `waiting` or `paused`, a firing starts nothing: it prints
   `Skipped: run <run> started by automation '<name>' is still <status>.` and exits 0. Skipped

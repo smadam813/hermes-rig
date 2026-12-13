@@ -1,4 +1,5 @@
 """apply / list / remove: turn a validated factory into Hermes profiles, a board and a compiled copy."""
+import contextlib
 import copy
 import json
 import os
@@ -286,16 +287,29 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
                         checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=[],
                         blueprint=v.blueprint, resolved=resolved, tree=tree)
     # Written before the jobs are made, so a refused job still leaves the factory applied; then written again
-    # with the jobs Hermes did create, whether or not the sync finished, so `schedules` never lists a job that
-    # does not exist.
+    # with the planned jobs that exist in Hermes, so `schedules` never lists a job that does not.
     _write_compiled(factory_dir, compiled)
     created: list[automations.Job] = []
     try:
         automations.sync(jobs, factory_slug=slug, board=board, scripts_dir=paths.scripts_dir(), created=created)
-    finally:
-        compiled.schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in created]
-        _write_compiled(factory_dir, compiled)
+    except Exception:
+        # The sync stopped somewhere, perhaps while clearing the old jobs: ask Hermes which planned jobs exist.
+        try:
+            present = {name for _, name in board.cron_jobs()}
+            created = [j for j in jobs if j.name in present]
+        except Exception:   # BoardError above all; nothing here may replace the sync's own error
+            pass   # Hermes cannot say: the jobs this sync created are the best answer
+        with contextlib.suppress(OSError):   # never let the rewrite hide the sync's error
+            _set_schedules(compiled, created)
+            _write_compiled(factory_dir, compiled)
+        raise
+    _set_schedules(compiled, created)
+    _write_compiled(factory_dir, compiled)
     return compiled
+
+
+def _set_schedules(compiled: Compiled, jobs: list[automations.Job]) -> None:
+    compiled.schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in jobs]
 
 
 def _write_compiled(factory_dir: Path, compiled: Compiled) -> None:

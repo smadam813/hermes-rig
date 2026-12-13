@@ -43,7 +43,11 @@ ALTER TABLE runs ADD COLUMN automation TEXT;
 ALTER TABLE runs ADD COLUMN overrides TEXT;
 """
 
-SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3)]   # (version, statements): each applied while user_version is below it
+SCHEMA_4 = """
+CREATE INDEX IF NOT EXISTS events_run_kind ON events(run_id, kind);
+"""
+
+SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3), (4, SCHEMA_4)]   # (version, statements): each applied while user_version is below it
 
 
 class Store:
