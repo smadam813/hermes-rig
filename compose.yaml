@@ -1,0 +1,83 @@
+name: factory
+
+x-hermes-image: &hermes-image nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761
+
+services:
+  # Owns the network namespace and sets outbound rules: public internet and the
+  # Mac's model port allowed, private ranges blocked. Fails closed.
+  firewall:
+    build: ./rig/firewall
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+    environment:
+      MODEL_HOST: host.docker.internal
+      MODEL_PORT: "8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:9121:9120"    # Webapp, this Mac only (9120 on the Mac is taken)
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /run/firewall-ready && iptables -S OUTPUT | grep -q -- '-P OUTPUT DROP'"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+  # Copies rig/config into the data volume at every start.
+  config-init:
+    image: alpine:3
+    network_mode: none
+    volumes:
+      - ./rig/config:/src:ro
+      - hermes-data:/opt/data
+    command:
+      - sh
+      - -euc
+      - |
+        mkdir -p /opt/data/open-factory /opt/data/scripts /opt/data/plugins
+        cp /src/config.yaml /opt/data/config.yaml
+        cp /src/SOUL.md /opt/data/SOUL.md
+        cp /src/open-factory.yaml /opt/data/open-factory/settings.yaml
+        chown 10000:10000 /opt/data /opt/data/plugins /opt/data/config.yaml /opt/data/SOUL.md
+        chown -R 10000:10000 /opt/data/open-factory /opt/data/scripts
+        chmod 600 /opt/data/config.yaml
+
+  hermes:
+    image: *hermes-image
+    command: ["gateway", "run"]
+    network_mode: "service:firewall"
+    depends_on:
+      firewall:
+        condition: service_healthy
+        restart: true
+      config-init:
+        condition: service_completed_successfully
+    volumes:
+      - hermes-data:/opt/data
+      - workspaces:/workspaces
+      - ./plugin/open-factory:/opt/data/plugins/open-factory:ro
+      - ./factories:/factories:ro
+    env_file: .env
+    cap_drop: [NET_RAW]
+    mem_limit: 8g
+    restart: unless-stopped
+
+  # Plugin unit tests, run on demand: docker compose --profile tests run --rm tests
+  tests:
+    profiles: ["tests"]
+    image: *hermes-image
+    network_mode: none
+    entrypoint: ["/opt/hermes/.venv/bin/python", "-m", "unittest", "discover", "-s", "/plugin/tests", "-t", "/plugin", "-v"]
+    volumes:
+      - ./plugin/open-factory:/plugin:ro
+      - ./factories:/factories:ro
+    environment:
+      FACTORY_EXAMPLES: /factories/examples
+      PYTHONDONTWRITEBYTECODE: "1"
+
+volumes:
+  hermes-data:
+  workspaces:

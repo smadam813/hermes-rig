@@ -1,0 +1,89 @@
+# Root Hermes config for the factory rig. Copied into the hermes-data volume by
+# the config-init service at every start; edit here, not inside the container.
+# Hermes v1.0.3 config schema.
+_config_version: 58
+
+model:
+  default: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  provider: custom
+  base_url: http://host.docker.internal:8000/v1
+  api_key: "none"
+  context_length: 1000000        # server limit is 1,048,576
+
+fallback_providers: []           # never fall back to a cloud provider
+
+agent:
+  reasoning_effort: xhigh        # this model accepts low, medium, xhigh only
+
+compression:
+  enabled: true
+  threshold: 0.40
+
+# Every side task pinned to the same local model.
+auxiliary:
+  vision:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  compression:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+    timeout: 300
+  approval:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  title_generation:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  mcp:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  background_review:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+  curator:
+    provider: custom
+    base_url: http://host.docker.internal:8000/v1
+    api_key: "none"
+    model: "Qwen3.8-Flash-Next-oQ6e-mtp"
+
+# Approvals. Factory workers run unattended (Kanban wake turns, cron jobs,
+# one-shot -q runs). In v1.0.3 those surfaces read approvals.unattended_mode,
+# cron_mode and single_query_mode (deny | approve); the default "deny" would
+# block every "dangerous" command. Inside this sealed, credential-free
+# container they are set to approve. Interactive chat keeps "smart" approval.
+approvals:
+  mode: smart
+  unattended_mode: approve
+  cron_mode: approve
+  single_query_mode: approve
+
+nous:
+  guest: false                   # no anonymous cloud identity
+
+terminal:
+  backend: local                 # the container is the sandbox
+
+webapp:
+  enabled: true
+  host: 0.0.0.0                  # inside the container; published to 127.0.0.1 only
+  port: 9120
+
+plugins:
+  enabled: [open-factory]
+  disabled: [google, qqbot, weixin, hermes-mobile-app-connector]
+
+kanban:
+  max_in_progress: 2             # start low: each worker is its own process
+  dispatch_interval_seconds: 10  # default 60 makes hand-offs feel slow
