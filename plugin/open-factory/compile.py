@@ -123,7 +123,8 @@ def _profile_config(root_text: str, model: str) -> str:
     if isinstance(kanban, dict):
         kanban.pop("dispatch_profiles", None)
     # Hermes hides plugin tools behind tool_search by default, and a worker that has to search for
-    # factory_status may never find it (docs/rig-findings.md, "End-to-end"). Workers get every tool directly.
+    # factory_status may never find it (docs/rig-findings.md, "End-to-end"). Workers get every tool
+    # directly.
     tools = cfg.get("tools")
     if not isinstance(tools, dict):
         tools = cfg["tools"] = {}
@@ -170,8 +171,7 @@ def _profile_home(pdir: Path) -> None:
     to make the folder while profiles/.deleted/<name> exists. `hermes profile create` would clear the
     record, but the running gateway starts serving the new profile at once, before its plugin link and
     config are written, and its workers never get the factory tools (docs/rig-findings.md,
-    "End-to-end"). Clear the record
-    ourselves instead, then make the folder."""
+    "End-to-end"). Clear the record ourselves instead, then make the folder."""
     try:
         pdir.mkdir(parents=True, exist_ok=True)
     except FileNotFoundError:
