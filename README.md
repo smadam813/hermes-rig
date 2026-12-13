@@ -168,6 +168,45 @@ under "Not enforced").
 
 End-to-end scripts that exercise all of this against the local model are in `rig/e2e/`.
 
+## Scores
+
+A factory's scorers grade its finished work. What gets a score depends on the scorer:
+
+- A scorer with `workers` grades each board task finished by one of those workers.
+- A scorer with `stages` grades each finished visit of one of those stages.
+- A scorer with `scopeMode: task` grades the whole run, once, when it is done.
+
+A task that stopped without recording its stage and was queued again is not graded on its own;
+its conversation is still part of what a whole-run scorer reads.
+
+Scoring happens a little after the work, in the background, and never holds a run up. When a
+task finishes, the plugin only notes which scores are due, and each scorer's `samplingRate`
+(a percent, 100 when the file does not say) decides then whether that piece of work is graded.
+Later, the board's dispatch tick starts a scoring pass: a judge model reads the scorer's rubric
+and the worker's conversation and picks one of the scorer's labels. The label's `score` is
+recorded, and the work passes when that score reaches `passingScore`. A score that fails
+(model server down, an unusable reply, no conversation found) is tried again every five
+minutes, three times in all, and then shown as failed with the reason.
+
+The judge is the local model: the scorer's own model, put through `model_map`, called on the
+model server's endpoint from the Hermes config.
+
+```bash
+hermes factory scores                  # every score, then one summary line per scorer
+hermes factory scores blueprint-human-gate   # one factory's scores (slug or name)
+hermes factory scores r1a2b3c4         # one run's scores, each followed by the judge's reason
+hermes factory score r1a2b3c4          # grade a run now, whatever the sampling rate; retries failed scores
+```
+
+`scores` reads only. Each line is `RUN  SCORER  SUBJECT  RESULT  SCORE  PASS`: the result is the
+label, or `pending`, `not sampled` (the sampling rate left it out; `score` grades it anyway) or
+`failed: <reason>`. The summary says, per scorer, how many were scored and passed and the mean
+score. `--json` prints `scores` and `summary`. `score <run>` waits for the judge and exits 0
+when nothing of that run is left failed or pending, 1 otherwise.
+
+Removing a factory before its scores are made loses them: the conversations go with the worker
+profiles. Check that `hermes factory scores <factory>` shows nothing pending first.
+
 ## What the container can and cannot reach
 
 - **Can:** the model server on the Mac (port 8000 only) and the public internet.

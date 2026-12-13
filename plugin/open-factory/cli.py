@@ -12,26 +12,30 @@ import os
 import time
 
 try:
-    from . import compile as compiler
+    from . import compile as compiler, judge, scorers
     from .board import Board, BoardError
     from .loader import NotAFactory
     from .repos import RepoError
     from .runtime import RunError, Runtime
     from .store import Store, one, rows
+    from .resolve import slug as slugify
     from .support import load_settings
     from .validate import factory_label, validate_path
 except ImportError:
     import compile as compiler
+    import judge
+    import scorers
     from board import Board, BoardError
     from loader import NotAFactory
     from repos import RepoError
     from runtime import RunError, Runtime
     from store import Store, one, rows
+    from resolve import slug as slugify
     from support import load_settings
     from validate import factory_label, validate_path
 
 NAME = "open-factory"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 GROUPS = (("error", "Refused"), ("warning", "Not enforced"), ("info", "Honoured"))
 
@@ -80,12 +84,25 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     can = sub.add_parser("cancel", help="Cancel a run and archive its open tasks",
                          description="Exit 0: cancelled; 1: already finished, or the board failed; 2: unknown run.")
     can.add_argument("run", help="Run id")
+    sc = sub.add_parser("scores", help="Show scores and, per scorer, how many passed",
+                        description="Without a target: every score. With a run id: that run's scores and the judge's "
+                                    "reasons. With a factory slug or name: that factory's. Reads only. "
+                                    "Exit 0: shown; 2: no such run or factory.")
+    sc.add_argument("target", nargs="?", help="Run id, or factory slug or name")
+    sc.add_argument("--json", action="store_true", help="Print the scores and the summary as JSON")
+    sr = sub.add_parser("score", help="Score a run now, whatever its sampling rate",
+                        description="Queue every score due for a run (sampled out or failed ones too), judge them "
+                                    "now and show the result. Exit 0: all scored; 1: some failed or still pending; "
+                                    "2: unknown run.")
+    sr.add_argument("run", help="Run id")
+    sr.add_argument("--json", action="store_true", help="Print the scores and the summary as JSON")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
 
 
 BOARD_FACTORY = Board    # tests replace this to avoid running `hermes`
+JUDGE = judge.complete   # tests replace this to avoid calling a model
 
 
 def _print_groups(v) -> None:
@@ -312,6 +329,89 @@ def _control(args: argparse.Namespace, act: str) -> int:
     return 0
 
 
+SCORE_COLUMNS = ("RUN", "SCORER", "SUBJECT", "RESULT", "SCORE", "PASS")
+
+
+def _result_text(d: dict) -> str:
+    if d["state"] == "scored":
+        return d["label"] or ""
+    if d["state"] == "skipped":
+        return scorers.NOT_SAMPLED
+    if d["state"] == "failed":
+        return f"failed: {(d['error'] or '')[:60]}"
+    return d["state"]
+
+
+def _summary_line(e: dict) -> str:
+    parts = [f"{e['scored']} scored"]
+    if e["scored"]:
+        parts += [f"{e['passed']} passed", f"mean {e['mean']:.2f}"]
+    parts += [f"{e[state]} {text}" for state, text in (("pending", "pending"), ("skipped", scorers.NOT_SAMPLED),
+                                                      ("failed", "failed")) if e[state]]
+    return f"{e['scorer']}: {', '.join(parts)}"
+
+
+def scores_text(found: list[dict], summary: list[dict], reasons: bool) -> str:
+    """The scores table, then one summary line per scorer; `No scores.` when there are none."""
+    if not found:
+        return "No scores."
+    table = [list(SCORE_COLUMNS)]
+    for d in found:
+        scored = d["state"] == "scored"
+        table.append([d["run"], d["scorer"], d["subject"], _result_text(d), f"{d['score']:.2f}" if scored else "",
+                      ("pass" if d["passed"] else "fail") if scored else ""])
+    widths = [max(len(line[i]) for line in table) for i in range(len(SCORE_COLUMNS))]
+    lines = []
+    for n, line in enumerate(table):
+        lines.append("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip())
+        if reasons and n and found[n - 1]["state"] == "scored" and found[n - 1]["reason"]:
+            lines.append(f"  {found[n - 1]['reason']}")
+    return "\n".join(lines + [""] + [_summary_line(e) for e in summary])
+
+
+def _print_scores(found: list[dict], as_json: bool, reasons: bool) -> None:
+    summary = scorers.summarize(found)
+    print(json.dumps({"scores": found, "summary": summary}, indent=2) if as_json
+          else scores_text(found, summary, reasons))
+
+
+def _scores(args: argparse.Namespace) -> int:
+    store, target = Store(), args.target
+    with store.read() as c:
+        if target is None:
+            found = scorers.results(c)
+        elif one(c, "SELECT 1 AS x FROM runs WHERE id=?", target) is not None:
+            found = scorers.results(c, run_id=target)
+        else:
+            known = {slug for d in compiler.list_compiled() for slug in (d["slug"], d["name"])}
+            known |= {r["factory"] for r in rows(c, "SELECT DISTINCT factory FROM runs")}
+            if target not in known and slugify(target) not in known:
+                print(f"No run or factory '{target}'.", file=sys.stderr)
+                return 2
+            found = scorers.results(c, factory=target)
+    _print_scores(found, args.json, reasons=target is not None and bool(found) and found[0]["run"] == target)
+    return 0
+
+
+def _score(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        runtime.describe(args.run)
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    runtime.queue_scores(args.run, force=True)
+    scorers.run_pass(runtime.store, runtime.board, runtime.settings, complete=JUDGE, run_id=args.run, wait=True)
+    with runtime.store.read() as c:
+        found = scorers.results(c, run_id=args.run)
+    _print_scores(found, args.json, reasons=True)
+    return 1 if any(d["state"] in ("failed", "pending") for d in found) else 0
+
+
 def chat_command(raw_args: str = "") -> str:
     """`/factory status` in chat: the same table as `hermes factory status`. Never raises."""
     if (raw_args or "").strip() not in ("", "status"):
@@ -346,6 +446,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return _control(args, command)
     if command == "remove":
         return _remove(args)
+    if command == "scores":
+        return _scores(args)
+    if command == "score":
+        return _score(args)
     print("usage: hermes factory <command> (try: hermes factory --help)", file=sys.stderr)
     return 2
 

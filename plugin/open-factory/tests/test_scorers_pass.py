@@ -359,3 +359,54 @@ class Pass(ScoredRun, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Results(ScoredRun, unittest.TestCase):
+    def finished(self):
+        self.start()
+        self.drive()
+        for task in ("t1", "t2"):
+            self.fake.add_session(task, f"s-{task}", [{"role": "user", "content": "go"},
+                                                      {"role": "assistant", "content": f"text {task}"}])
+        config = paths.hermes_root() / "config.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace("model:\n", "model:\n  base_url: " + BASE_URL + "\n", 1),
+                          encoding="utf-8")
+        scorers.run_pass(self.store, self.fake, self.settings, complete=good, now=lambda: 1000.0)
+
+    def test_results_describe_each_row(self):
+        self.finished()
+        with self.store.read() as c:
+            found = scorers.results(c, run_id=self.run_id)
+        self.assertEqual([d["scorer"] for d in found], ["By Stage", "By Worker", "Whole Run"])
+        by_worker = found[1]
+        self.assertEqual((by_worker["subject"], by_worker["state"], by_worker["passed"], by_worker["score"]),
+                         ("task t2 (writer)", "scored", True, 1.0))
+        self.assertEqual((found[0]["subject"], found[2]["subject"]), ("stage draft (foreman)", "run"))
+        self.assertEqual((by_worker["run"], by_worker["factory"], by_worker["label"], by_worker["passing_score"],
+                          by_worker["reason"], by_worker["attempts"], by_worker["scored_at"]),
+                         (self.run_id, "demo", "good", 0.5, "It did the job.", 0, 1000.0))
+
+    def test_results_by_factory_accepts_slug_or_name(self):
+        self.finished()
+        with self.store.read() as c:
+            self.assertEqual(len(scorers.results(c, factory="demo")), 3)
+            self.assertEqual(len(scorers.results(c, factory="Demo")), 3)
+            self.assertEqual(scorers.results(c, factory="other"), [])
+            self.assertEqual(len(scorers.results(c)), 3)
+
+    def test_unscored_rows_have_no_pass_verdict(self):
+        self.start()
+        self.drive()
+        with self.store.read() as c:
+            self.assertEqual({d["passed"] for d in scorers.results(c)}, {None})
+
+
+class Summarize(unittest.TestCase):
+    def test_summarize_counts_and_means(self):
+        rows = [{"scorer": "A", "state": "scored", "score": 1.0, "passed": True},
+                {"scorer": "A", "state": "scored", "score": 0.2, "passed": False},
+                {"scorer": "A", "state": "skipped", "score": None, "passed": None},
+                {"scorer": "B", "state": "pending", "score": None, "passed": None}]
+        self.assertEqual(scorers.summarize(rows), [
+            {"scorer": "A", "scored": 2, "passed": 1, "mean": 0.6, "pending": 0, "skipped": 1, "failed": 0},
+            {"scorer": "B", "scored": 0, "passed": 0, "mean": None, "pending": 1, "skipped": 0, "failed": 0}])

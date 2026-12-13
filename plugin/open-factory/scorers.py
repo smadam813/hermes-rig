@@ -10,6 +10,7 @@ try:
     from . import compile as compiler, judge, paths
     from .board import BoardError
     from .store import insert, one, rows, update
+    from .resolve import slug as slugify
     from .support import model_for, model_id
 except ImportError:
     import compile as compiler
@@ -17,6 +18,7 @@ except ImportError:
     import paths
     from board import BoardError
     from store import insert, one, rows, update
+    from resolve import slug as slugify
     from support import model_for, model_id
 
 NOT_SAMPLED = "not sampled"
@@ -344,3 +346,49 @@ def _attempt_row(store, board, settings, row, complete, now, cache) -> str | Non
             return None
         update(c, "scores", row["id"], **fields)
     return outcome
+
+
+def _subject_text(c, r) -> str:
+    if r["subject_kind"] == "run":
+        return "run"
+    if r["subject_kind"] == "task":
+        a = one(c, "SELECT task_id FROM assignments WHERE id=?", int(r["subject_id"]))
+        return f"task {a['task_id'] if a is not None else r['subject_id']} ({r['worker']})"
+    return f"{r['subject_kind']} {r['stage']} ({r['worker']})"
+
+
+def results(c, *, run_id: str | None = None, factory: str | None = None) -> list[dict]:
+    """Every score row (of one run, or of one factory by slug or name), newest run first, then in row order."""
+    where, args = [], []
+    if run_id is not None:
+        where.append("s.run_id=?")
+        args.append(run_id)
+    if factory is not None:
+        where.append("s.factory IN (?, ?)")
+        args += [factory, slugify(factory)]
+    found = rows(c, "SELECT s.* FROM scores s LEFT JOIN runs r ON r.id=s.run_id"
+                    + (f" WHERE {' AND '.join(where)}" if where else "")
+                    + " ORDER BY r.created_at DESC, s.run_id DESC, s.id", *args)
+    return [{"run": r["run_id"], "factory": r["factory"], "scorer": r["scorer"], "subject": _subject_text(c, r),
+             "state": r["state"], "label": r["label"], "score": r["score"], "passing_score": r["passing_score"],
+             "passed": None if r["passed"] is None else bool(r["passed"]), "reason": r["reason"],
+             "error": r["error"], "attempts": r["attempts"], "model": r["model"], "scored_at": r["scored_at"]}
+            for r in found]
+
+
+def summarize(found: list[dict]) -> list[dict]:
+    """One entry per scorer, sorted by name: how many rows are scored, passed, pending, skipped and failed."""
+    out = {}
+    for r in found:
+        e = out.setdefault(r["scorer"], {"scorer": r["scorer"], "scored": 0, "passed": 0, "mean": None,
+                                         "pending": 0, "skipped": 0, "failed": 0, "_total": 0.0})
+        if r["state"] == "scored":
+            e["scored"] += 1
+            e["passed"] += 1 if r["passed"] else 0
+            e["_total"] += r["score"]
+        else:
+            e[r["state"]] += 1
+    for e in out.values():
+        total = e.pop("_total")
+        e["mean"] = round(total / e["scored"], 4) if e["scored"] else None
+    return [out[name] for name in sorted(out)]

@@ -4,7 +4,8 @@ import json
 import unittest
 
 import cli
-from helpers import FakeBoard, TmpDirMixin, make_tree, run_cli
+from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
+                     scored_files)
 
 
 class VersionCommand(unittest.TestCase):
@@ -13,7 +14,7 @@ class VersionCommand(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = cli.main(["version"])
         self.assertEqual(code, 0)
-        self.assertEqual(out.getvalue().strip(), "open-factory 0.2.0")
+        self.assertEqual(out.getvalue().strip(), "open-factory 0.3.0")
 
     def test_unknown_subcommand_exits_2(self):
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
@@ -238,3 +239,143 @@ class ChatCommand(TmpDirMixin, unittest.TestCase):
             self.assertEqual(cli.chat_command("status"), "No runs.")
             self.assertEqual(cli.chat_command(""), "No runs.")
             self.assertIn("usage", cli.chat_command("cancel r1").lower())
+
+
+def good(*_a):
+    return '{"label": "good", "reason": "It did the job."}'
+
+
+class ScoreCommands(TmpDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.old_judge = cli.JUDGE
+        self.addCleanup(setattr, cli, "JUDGE", self.old_judge)
+        cli.JUDGE = good
+
+    def started(self, rate=None):
+        """An applied scored factory with a run driven to the end; returns (home, board, run id, runtime)."""
+        import store as store_mod
+        from runtime import Runtime
+        from support import load_settings
+        home, board = self.tmp / "home", FakeBoard()
+        self.assertEqual(run_cli(["apply", str(make_tree(self.tmp, scored_files(rate)))], home=home, board=board)[0], 0)
+        config = home / "hermes-root" / "config.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace("model:\n", "model:\n  base_url: http://h:8000/v1\n", 1),
+                          encoding="utf-8")
+        code, out, err = run_cli(["run", "demo", "write it", "--json"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        env = plugin_env(home, home / "hermes-root")
+        env.__enter__()
+        self.addCleanup(env.__exit__, None, None, None)
+        self.store = store_mod.Store()
+        rt = Runtime(self.store, board, load_settings())
+        rt.advance("t1", SCORED_FOREMAN, to="polish", outputs="the draft")
+        board.finish("t1")
+        rt.task_completed("t1")
+        rt.materialize(json.loads(out)["run"])
+        rt.advance("t2", SCORED_WRITER, to="end", outputs="done")
+        board.finish("t2")
+        rt.task_completed("t2")
+        for task in ("t1", "t2"):
+            board.add_session(task, f"s-{task}", [{"role": "user", "content": "go"},
+                                                  {"role": "assistant", "content": f"text of {task}"}])
+        return home, board, json.loads(out)["run"], rt
+
+    def test_scores_with_none_prints_no_scores(self):
+        code, out, err = run_cli(["scores"], board=FakeBoard())
+        self.assertEqual((code, out.strip(), err), (0, "No scores.", ""))
+
+    def test_scores_table_and_summary(self):
+        from store import insert, one, update
+        home, board, run_id, _ = self.started()
+        with self.store.tx() as c:
+            task = one(c, "SELECT * FROM assignments WHERE worker='writer'")
+            base = dict(run_id=run_id, factory="demo", subject_kind="task", subject_id=str(task["id"]),
+                        worker="writer", stage="polish", passing_score=0.5, created_at=1.0)
+            for row in c.execute("SELECT id FROM scores").fetchall():
+                c.execute("DELETE FROM scores WHERE id=?", (row["id"],))
+            insert(c, "scores", scorer="Task Compliance", state="scored", label="compliant", score=1.0, passed=1,
+                   reason="Followed it.", **base)
+            insert(c, "scores", scorer="Answer Quality", state="scored", label="weak", score=0.2, passed=0,
+                   reason="Thin.", **dict(base, subject_kind="stage", subject_id="1"))
+            insert(c, "scores", scorer="Whole Run", state="pending", **dict(base, subject_kind="run", subject_id=run_id))
+            insert(c, "scores", scorer="Never Sampled", state="skipped", error="not sampled", **base)
+            insert(c, "scores", scorer="Other", state="failed", error="connection refused " + "x" * 80,
+                   **dict(base, subject_kind="run", subject_id=run_id))
+        code, out, err = run_cli(["scores"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertRegex(lines[0], r"^RUN +SCORER +SUBJECT +RESULT +SCORE +PASS$")
+        self.assertEqual(lines[1].split(None, 6)[:2], [run_id, "Task"])
+        self.assertRegex(lines[1], r"Task Compliance +task t2 \(writer\) +compliant +1\.00 +pass$")
+        self.assertRegex(lines[2], r"Answer Quality +stage polish \(writer\) +weak +0\.20 +fail$")
+        self.assertRegex(lines[3], r"Whole Run +run +pending$")
+        self.assertRegex(lines[4], r"Never Sampled +task t2 \(writer\) +not sampled$")
+        self.assertRegex(lines[5], r"Other +run +failed: connection refused x+$")
+        self.assertLessEqual(len(lines[5].split("failed: ")[1]), 60)
+        self.assertEqual(lines[0].index("SCORER"), lines[1].index("Task Compliance"))
+        self.assertIn("\nTask Compliance: 1 scored, 1 passed, mean 1.00\n", out)
+        self.assertIn("\nAnswer Quality: 1 scored, 0 passed, mean 0.20\n", out)
+        self.assertIn("\nWhole Run: 0 scored, 1 pending\n", out)
+        self.assertIn("\nNever Sampled: 0 scored, 1 not sampled\n", out)
+        self.assertIn("\nOther: 0 scored, 1 failed", out)
+        self.assertNotIn("Followed it.", out)
+        code, out, _ = run_cli(["scores", run_id], home=home, board=board)
+        self.assertIn("\n  Followed it.\n", out)
+        self.assertIn("\n  Thin.\n", out)
+        data = json.loads(run_cli(["scores", "--json"], home=home, board=board)[1])
+        self.assertEqual(set(data), {"scores", "summary"})
+        self.assertEqual(len(data["scores"]), 5)
+        self.assertEqual(sorted(s["scorer"] for s in data["summary"]),
+                         ["Answer Quality", "Never Sampled", "Other", "Task Compliance", "Whole Run"])
+
+    def test_scores_for_a_factory_by_slug_or_name_and_unknown_target(self):
+        home, board, run_id, rt = self.started()
+        for target in ("demo", "Demo"):
+            code, out, err = run_cli(["scores", target], home=home, board=board)
+            self.assertEqual(code, 0, err)
+            self.assertIn(run_id, out)
+        code, out, err = run_cli(["scores", "nope"], home=home, board=board)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err.strip(), "No run or factory 'nope'.")
+
+    def test_scores_for_an_applied_factory_without_runs_exits_0(self):
+        home, board = self.tmp / "home", FakeBoard()
+        run_cli(["apply", str(make_tree(self.tmp, scored_files()))], home=home, board=board)
+        code, out, err = run_cli(["scores", "demo"], home=home, board=board)
+        self.assertEqual((code, out.strip(), err), (0, "No scores.", ""))
+
+    def test_scores_starts_no_pass(self):
+        home, board, run_id, _ = self.started()
+        calls = []
+        cli.JUDGE = lambda *a: calls.append(a) or good()
+        code, out, _ = run_cli(["scores", run_id], home=home, board=board)
+        self.assertEqual((code, calls), (0, []))
+        self.assertEqual(out.count("pending"), 3 + 3)   # three rows and three summary lines
+
+    def test_score_forces_sampled_out_rows_and_scores_them(self):
+        home, board, run_id, _ = self.started(rate=0)
+        code, out, _ = run_cli(["scores", run_id], home=home, board=board)
+        self.assertEqual(out.count("not sampled"), 3 + 3)
+        code, out, err = run_cli(["score", run_id], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.count("good"), 3)
+        self.assertNotIn("not sampled", out)
+        self.assertIn("It did the job.", out)
+
+    def test_score_exits_1_when_a_row_could_not_be_scored(self):
+        from judge import JudgeError
+
+        def down(*_a):
+            raise JudgeError("connection refused")
+
+        cli.JUDGE = down
+        home, board, run_id, _ = self.started()
+        code, out, _ = run_cli(["score", run_id], home=home, board=board)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("pending"), 3 + 3)
+
+    def test_score_unknown_run_exits_2(self):
+        code, out, err = run_cli(["score", "rnothing"], board=FakeBoard())
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("rnothing", err)

@@ -1,5 +1,5 @@
 name: open-factory
-version: 0.2.0
+version: 0.3.0
 description: "Runs software factories written to the Open Factory Spec v0.1 on Hermes."
 provides_tools:
   - factory_ping

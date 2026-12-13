@@ -1,2 +1,5 @@
 model_map:
   default: "Qwen3.8-Flash-Next-oQ6e-mtp"
+# scorers:
+#   timeout_seconds: 600          # one judge call
+#   max_transcript_chars: 400000  # longer conversations are cut, keeping the start and the end
