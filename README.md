@@ -233,6 +233,10 @@ and prints `Scheduled <job> (<schedule>, UTC) for automation '<automation>'.` fo
   `Skipped: run <run> started by automation '<name>' is still <status>.` and exits 0. Skipped
   firings are counted on the run that blocked them, and `hermes factory status <run>` shows them
   as `Skipped firings: <n> (last <time>)`.
+- **A failed apply** still rewrites `compiled.json`: its `schedules` then lists exactly the
+  `of-<factory>.` jobs Hermes holds (duplicates included), each with the schedule Hermes shows;
+  a job whose name is no longer planned has `automation` `""`. If Hermes cannot be listed, the jobs
+  this apply created are listed instead.
 - **See the jobs** with `hermes cron list` (`--all` includes disabled and completed jobs).
   `hermes factory status <run>` shows `Automation: <name>` for a run an automation started, and
   `status --json` has `automation` on every run.

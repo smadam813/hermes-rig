@@ -214,6 +214,11 @@ class FakeBoard:
         self.calls.append(("cron_jobs",))
         return [(job_id, job["name"]) for job_id, job in self.crons.items()]
 
+    def cron_listing(self):
+        self.calls.append(("cron_listing",))
+        return [{"id": job_id, "name": job["name"], "schedule": job["schedule"]}
+                for job_id, job in self.crons.items()]
+
     def cron_create(self, name, schedule, script):
         from board import BoardError
         self.calls.append(("cron_create", name, schedule, script))

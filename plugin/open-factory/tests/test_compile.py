@@ -120,22 +120,48 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         self.assertEqual(compiler.load_compiled("demo").schedules,
                          [{"job": "of-demo.nightly.main", "automation": "nightly", "schedule": "0 2 * * *"}])
 
+    def test_a_failed_clear_lists_a_surviving_job_with_the_schedule_hermes_holds(self):
+        root = _tree(self, _nightly())
+        compiled, board, store, settings = apply_tree(self, root)
+        for job in board.crons.values():
+            job["schedule"] = "every 60m"   # what Hermes holds: old, and not what is planned now
+
+        def refuse(job_id):
+            raise BoardError(f"`hermes cron remove` failed for {job_id}")
+
+        board.cron_remove = refuse
+        with self.assertRaisesRegex(BoardError, "cron remove"):
+            compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertEqual(compiler.load_compiled("demo").schedules,
+                         [{"job": "of-demo.nightly.main", "automation": "nightly", "schedule": "every 60m"}])
+
+    def test_a_failed_clear_lists_a_surviving_job_whose_name_is_no_longer_planned(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self, _nightly("old")))
+        board.crons["x1"] = {"name": "of-other.keep", "schedule": "every 5m", "script": "s"}
+
+        def refuse(job_id):
+            raise BoardError(f"`hermes cron remove` failed for {job_id}")
+
+        board.cron_remove = refuse
+        with self.assertRaisesRegex(BoardError, "cron remove"):
+            compiler.apply(_tree(self, _nightly("new")), settings=settings, board=board, store=store)
+        self.assertEqual(compiler.load_compiled("demo").schedules,
+                         [{"job": "of-demo.old.main", "automation": "", "schedule": "0 2 * * *"}])
+
     def test_listed_schedules_fall_back_to_the_created_jobs_when_hermes_cannot_list(self):
         root = _tree(self, self.TWO)
         compiled, board, store, settings = apply_tree(self, _tree(self))
         board.cron_fail = {"0 3 * * *": "Invalid cron expression"}
-        listed, original = [], board.cron_jobs
+        listed = []
 
-        def cron_jobs():
+        def cron_listing():
             listed.append(1)
-            if len(listed) > 1:
-                raise BoardError("`hermes cron list` failed")
-            return original()
+            raise BoardError("`hermes cron list` failed")
 
-        board.cron_jobs = cron_jobs
+        board.cron_listing = cron_listing
         with self.assertRaisesRegex(BoardError, "Invalid cron expression"):
             compiler.apply(root, settings=settings, board=board, store=store)
-        self.assertEqual(len(listed), 2)
+        self.assertEqual(len(listed), 1)
         self.assertEqual([d["job"] for d in compiler.load_compiled("demo").schedules], ["of-demo.nightly.a"])
 
     def test_remove_clears_jobs_and_scripts(self):

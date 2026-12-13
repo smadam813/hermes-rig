@@ -293,14 +293,20 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     try:
         automations.sync(jobs, factory_slug=slug, board=board, scripts_dir=paths.scripts_dir(), created=created)
     except Exception:
-        # The sync stopped somewhere, perhaps while clearing the old jobs: ask Hermes which planned jobs exist.
+        # The sync stopped somewhere, perhaps while clearing the old jobs: list what Hermes really holds.
         try:
-            present = {name for _, name in board.cron_jobs()}
-            created = [j for j in jobs if j.name in present]
+            planned = {j.name: j for j in jobs}
+            prefix = f"of-{slug}."
+            held = [{"job": e["name"], "automation": planned[e["name"]].automation if e["name"] in planned else "",
+                     "schedule": e["schedule"]}
+                    for e in board.cron_listing() if e["name"].startswith(prefix)]
         except Exception:   # BoardError above all; nothing here may replace the sync's own error
-            pass   # Hermes cannot say: the jobs this sync created are the best answer
+            held = None   # Hermes cannot say: the jobs this sync created are the best answer
         with contextlib.suppress(OSError):   # never let the rewrite hide the sync's error
-            _set_schedules(compiled, created)
+            if held is None:
+                _set_schedules(compiled, created)
+            else:
+                compiled.schedules = held
             _write_compiled(factory_dir, compiled)
         raise
     _set_schedules(compiled, created)

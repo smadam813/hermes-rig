@@ -12,6 +12,7 @@ ACTOR = "open-factory"
 
 _JOB_ID_LINE = re.compile(r"^\s+([0-9a-f]{6,})\s+\[")
 _JOB_NAME_LINE = re.compile(r"^\s+Name:\s+(.*)$")
+_JOB_SCHEDULE_LINE = re.compile(r"^\s+Schedule:\s+(.*)$")
 _CREATED_LINE = re.compile(r"^Created job:\s*([0-9a-f]+)", re.M)
 
 
@@ -130,18 +131,29 @@ class Board:
     def delete_profile(self, name: str) -> None:
         self._do(["hermes", "profile", "delete", "-y", name])
 
-    def cron_jobs(self) -> list[tuple[str, str]]:
-        """(job id, job name) for every Hermes cron job, paused ones included; a job without a name has name ""."""
-        jobs: list[list[str]] = []
+    def cron_listing(self) -> list[dict]:
+        """Every Hermes cron job, paused ones included, as {"id", "name", "schedule"}, in listing order.
+
+        A job without a Name line has name ""; one without a Schedule line has schedule "". The schedule is
+        what Hermes shows, which may be written differently from what the job was created with."""
+        jobs: list[dict] = []
         for line in self._do(["hermes", "cron", "list", "--all"]).splitlines():
             found = _JOB_ID_LINE.match(line)
             if found:
-                jobs.append([found.group(1), ""])
+                jobs.append({"id": found.group(1), "name": "", "schedule": ""})
                 continue
             named = _JOB_NAME_LINE.match(line)
-            if named and jobs and not jobs[-1][1]:
-                jobs[-1][1] = named.group(1).strip()
-        return [(job_id, name) for job_id, name in jobs]
+            if named and jobs and not jobs[-1]["name"]:
+                jobs[-1]["name"] = named.group(1).strip()
+                continue
+            scheduled = _JOB_SCHEDULE_LINE.match(line)
+            if scheduled and jobs and not jobs[-1]["schedule"]:
+                jobs[-1]["schedule"] = scheduled.group(1).strip()
+        return jobs
+
+    def cron_jobs(self) -> list[tuple[str, str]]:
+        """(job id, job name) for every Hermes cron job, paused ones included; a job without a name has name ""."""
+        return [(job["id"], job["name"]) for job in self.cron_listing()]
 
     def cron_create(self, name: str, schedule: str, script: str) -> str:
         """Create a script-only job (no model call, UTC, output kept local); returns its id."""

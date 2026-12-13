@@ -97,6 +97,21 @@ class BoardCommands(unittest.TestCase):
                                                   ("c187008a8a73", "")])
         self.assertEqual(run.calls[0][0], ["hermes", "cron", "list", "--all"])
 
+    def test_cron_listing_reads_ids_names_and_schedules(self):
+        run = Recorder((0, LISTING, ""))
+        self.assertEqual(Board(run).cron_listing(),
+                         [{"id": "a980e5122f36", "name": "of-demo.tick.weekly", "schedule": "0 9 * * 1"},
+                          {"id": "0d43e4bf0f19", "name": "of-demo.tick.weekly", "schedule": "every 60m"},
+                          {"id": "c187008a8a73", "name": "", "schedule": "every 90m"}])
+        self.assertEqual(run.calls[0][0], ["hermes", "cron", "list", "--all"])
+
+    def test_cron_listing_job_without_a_schedule_line_has_an_empty_schedule(self):
+        run = Recorder((0, "  a980e5122f36 [active]\n    Name:      n1\n\n  0d43e4bf0f19 [active]\n"
+                           "    Name:      n2\n    Schedule:  every 5m\n", ""))
+        self.assertEqual(Board(run).cron_listing(),
+                         [{"id": "a980e5122f36", "name": "n1", "schedule": ""},
+                          {"id": "0d43e4bf0f19", "name": "n2", "schedule": "every 5m"}])
+
     def test_cron_jobs_empty_listing(self):
         run = Recorder((0, "No scheduled jobs in profile 'default'.\nCreate one with ...\n", ""))
         self.assertEqual(Board(run).cron_jobs(), [])
