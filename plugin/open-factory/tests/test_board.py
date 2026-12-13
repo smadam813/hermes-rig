@@ -42,6 +42,35 @@ class BoardCommands(unittest.TestCase):
         self.assertEqual((info.id, info.status, info.assignee, info.summary), ("t1", "blocked", "of-demo-w", "did it"))
         self.assertEqual(info.comments, [Comment("default", "Gate answer: teal.", 1797183515)])
 
+    def test_show_lists_session_ids_oldest_first(self):
+        events = [{"kind": "owner_admitted", "payload": {"session_id": "s1", "db": "d"}, "run_id": 1},
+                  {"kind": "heartbeat", "payload": None, "run_id": 1},
+                  {"kind": "owner_admitted", "payload": {"session_id": "s2", "db": "d"}, "run_id": 2}]
+        shown = {"task": {"id": "t1", "status": "done", "assignee": "w"}, "events": events}
+        self.assertEqual(Board(Recorder((0, json.dumps(shown), ""))).show("b", "t1").sessions, ["s1", "s2"])
+
+    def test_show_without_admitted_events_has_no_sessions(self):
+        shown = {"task": {"id": "t1", "status": "ready", "assignee": "w"}, "events": [{"kind": "created"}]}
+        self.assertEqual(Board(Recorder((0, json.dumps(shown), ""))).show("b", "t1").sessions, [])
+
+    def test_export_session_runs_the_documented_command(self):
+        run = Recorder((0, '{"id": "s1", "messages": [{"role": "user", "content": "hi"}]}\n', ""))
+        self.assertEqual(Board(run).export_session("of-x-foreman", "s1")["messages"][0]["content"], "hi")
+        self.assertEqual(run.calls[-1][0], ["hermes", "-p", "of-x-foreman", "sessions", "export", "--format",
+                                            "jsonl", "--session-id", "s1", "-"])
+
+    def test_export_session_is_none_when_hermes_refuses_or_prints_nothing_usable(self):
+        for reply in ((1, "", "No session 's1'"), (0, "", ""), (0, "not json\n", ""), (0, "[1]\n", "")):
+            self.assertIsNone(Board(Recorder(reply)).export_session("p", "s1"), reply)
+
+    def test_fakeboard_sessions(self):
+        fake = FakeBoard()
+        tid = fake.create_task("b", title="T", body="", assignee="a", workdir="/w", key="k")
+        fake.add_session(tid, "s1", [{"role": "user", "content": "hi"}])
+        self.assertEqual(fake.show("b", tid).sessions, ["s1"])
+        self.assertEqual(fake.export_session("a", "s1")["messages"][0]["content"], "hi")
+        self.assertIsNone(fake.export_session("a", "nope"))
+
     def test_simple_commands(self):
         run = Recorder((0, "", ""))
         b = Board(run)

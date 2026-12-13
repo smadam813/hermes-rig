@@ -193,6 +193,25 @@ For the next plan: plugin tools can find their task from the environment, open a
 blocking their own task, and queue follow-on tasks with `--parent` and `--idempotency-key`. Hook
 callbacks must work in any process, including the plugin's own `hermes kanban` subprocesses.
 
+## 10. Can a finished task's conversation be read without touching Hermes's database?
+
+**Yes** (`rig/checks/10-task-transcript.sh`). A file-made profile `of-check-a` ran a board task
+told to run `echo transcript-probe` and finish with the summary `done`; it reached `done`.
+
+- `hermes kanban --board <b> show <id> --json` has an `events` entry `owner_admitted` for each
+  board run, with `payload` `{db, session_id, request_id, pid}` and the run's `run_id`.
+  `payload.db` is the worker profile's own `state.db`, and `session_id` (`local-<hex>`) is the
+  session holding the worker's messages.
+- `hermes -p of-check-a sessions export --format jsonl --session-id <id> -` exited 0 and printed
+  one JSON line, the session, whose `messages` were `user, assistant, tool, assistant, tool,
+  assistant`. A `tool` message's `content` held `transcript-probe`. So the profile's store is
+  reached with `-p <profile>`, and no Hermes database is opened by the plugin.
+- Rig note for check scripts: `hermes profile delete` leaves `profiles/.deleted/<name>`, and while
+  it exists a profile folder made by hand is reported "delete incomplete" and the dispatcher skips
+  its tasks (`skipped_nonspawnable`). Checks 1 to 9 did not hit this only because each ran with a
+  clean slate. `10-task-transcript.sh` removes the record before making the profile and after
+  deleting it.
+
 ## Other notes for the next plan
 
 - In v1.0.3, unattended approvals are `approvals.unattended_mode`, `cron_mode` and

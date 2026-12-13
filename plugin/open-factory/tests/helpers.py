@@ -139,6 +139,7 @@ class FakeBoard:
         self.tasks: dict[str, dict] = {}
         self.calls: list[tuple] = []
         self.boards: set[str] = set()
+        self.exports: dict[str, dict] = {}
         self._next = 1
 
     def _task(self, task_id: str) -> dict:
@@ -165,14 +166,17 @@ class FakeBoard:
         waiting = parent is not None and self._task(parent)["status"] != "done"
         self.tasks[tid] = {"board": board, "title": title, "body": body, "assignee": assignee, "workdir": workdir,
                            "key": key, "parent": parent, "status": "todo" if waiting else "ready",
-                           "summary": None, "comments": []}
+                           "summary": None, "comments": [], "sessions": []}
         return tid
 
     def show(self, board, task_id):
         from board import Comment, TaskInfo
         t = self._task(task_id)
         return TaskInfo(task_id, t["status"], t["assignee"], t["summary"],
-                        [Comment(*c) for c in t["comments"]])
+                        [Comment(*c) for c in t["comments"]], list(t.get("sessions", [])))
+
+    def export_session(self, profile, session_id):
+        return self.exports.get(session_id)
 
     def comment(self, board, task_id, text):
         self.calls.append(("comment", board, task_id, text))
@@ -201,6 +205,10 @@ class FakeBoard:
         self.calls.append(("delete_profile", name))
 
     # test helpers
+    def add_session(self, task_id: str, session_id: str, messages: list[dict]) -> None:
+        self._task(task_id)["sessions"].append(session_id)
+        self.exports[session_id] = {"id": session_id, "messages": messages}
+
     def finish(self, task_id: str, summary: str = "") -> None:
         self._task(task_id)["status"] = "done"
         self._task(task_id)["summary"] = summary

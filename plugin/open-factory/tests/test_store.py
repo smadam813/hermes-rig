@@ -4,9 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import store as store_mod
 from store import Store, event, insert, one, rows, update
 
-TABLES = {"runs", "assignments", "visits", "gates", "events"}
+TABLES = {"runs", "assignments", "visits", "gates", "events", "scores"}
 
 
 def _write_events(path, tag):
@@ -26,9 +27,38 @@ class StoreTests(unittest.TestCase):
         Store(self.path)
         store = Store(self.path)
         with store.tx() as c:
-            self.assertEqual(one(c, "PRAGMA user_version")[0], 1)
+            self.assertEqual(one(c, "PRAGMA user_version")[0], 2)
             names = {r["name"] for r in rows(c, "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(TABLES <= names)
+
+    def test_scores_table_exists_at_version_2(self):
+        store = Store(self.path)
+        with store.read() as c:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 2)
+            c.execute("SELECT state, tried_at FROM scores").fetchall()
+
+    def test_version_1_store_is_upgraded_and_keeps_its_runs(self):
+        self.path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(self.path)
+        for statement in store_mod.SCHEMA.split(";"):
+            if statement.strip():
+                raw.execute(statement)
+        raw.execute("INSERT INTO runs (id) VALUES ('r1')")
+        raw.execute("PRAGMA user_version = 1")
+        raw.commit()
+        raw.close()
+        store = Store(self.path)
+        with store.read() as c:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(one(c, "SELECT id FROM runs")["id"], "r1")
+            c.execute("SELECT id FROM scores").fetchall()
+
+    def test_one_score_row_per_scorer_and_subject(self):
+        store = Store(self.path)
+        with store.tx() as c:
+            insert(c, "scores", scorer="S", subject_kind="task", subject_id="1", state="pending")
+            with self.assertRaises(sqlite3.IntegrityError):
+                insert(c, "scores", scorer="S", subject_kind="task", subject_id="1", state="pending")
 
     def test_tx_rolls_back_on_exception(self):
         store = Store(self.path)

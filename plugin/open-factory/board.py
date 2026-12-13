@@ -28,6 +28,7 @@ class TaskInfo:
     assignee: "str | None"
     summary: "str | None"
     comments: list[Comment] = field(default_factory=list)
+    sessions: list[str] = field(default_factory=list)   # session ids of the task's board runs, oldest first
 
 
 def _subprocess_runner(argv: list[str], stdin: "str | None") -> tuple[int, str, str]:
@@ -84,10 +85,25 @@ class Board:
             task = data["task"]
             comments = [Comment(str(c.get("author")), str(c.get("body")), int(c.get("created_at") or 0))
                         for c in data.get("comments") or []]
+            sessions = [str(e["payload"]["session_id"]) for e in data.get("events") or []
+                        if e.get("kind") == "owner_admitted" and (e.get("payload") or {}).get("session_id")]
             return TaskInfo(str(task.get("id", task_id)), str(task["status"]), task.get("assignee"),
-                            data.get("latest_summary"), comments)
+                            data.get("latest_summary"), comments, sessions)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise BoardError(f"`hermes kanban show` printed unexpected output: {out[-300:]}") from exc
+
+    def export_session(self, profile: str, session_id: str) -> "dict | None":
+        """One session as Hermes exports it (`messages` and more); None when Hermes has no usable such session."""
+        rc, out, _ = self._run(["hermes", "-p", profile, "sessions", "export", "--format", "jsonl",
+                                "--session-id", session_id, "-"], None)
+        if rc != 0:
+            return None
+        first = next((line for line in out.splitlines() if line.strip()), "")
+        try:
+            data = json.loads(first)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
 
     def comment(self, board: str, task_id: str, text: str) -> None:
         self._kanban(board, "comment", task_id, "--author", ACTOR, "--", text)

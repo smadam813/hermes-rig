@@ -29,17 +29,30 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, run_id TEXT, at REAL, kind TEXT, detail TEXT);
 """
 
+SCHEMA_2 = """
+CREATE TABLE IF NOT EXISTS scores (
+  id INTEGER PRIMARY KEY, run_id TEXT, factory TEXT, scorer TEXT, subject_kind TEXT, subject_id TEXT,
+  worker TEXT, stage TEXT, state TEXT, attempts INTEGER DEFAULT 0, label TEXT, score REAL,
+  passing_score REAL, passed INTEGER, reason TEXT, model TEXT, error TEXT,
+  created_at REAL, tried_at REAL, scored_at REAL,
+  UNIQUE (scorer, subject_kind, subject_id));
+"""
+
+SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2)]   # (version, statements): each applied while user_version is below it
+
 
 class Store:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else paths.db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.tx() as c:
-            if c.execute("PRAGMA user_version").fetchone()[0] < 1:
-                for statement in SCHEMA.split(";"):
-                    if statement.strip():
-                        c.execute(statement)
-                c.execute("PRAGMA user_version = 1")
+            current = c.execute("PRAGMA user_version").fetchone()[0]
+            for version, statements in SCHEMAS:
+                if current < version:
+                    for statement in statements.split(";"):
+                        if statement.strip():
+                            c.execute(statement)
+                    c.execute(f"PRAGMA user_version = {version}")
 
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, isolation_level=None, timeout=30)
