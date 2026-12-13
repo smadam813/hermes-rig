@@ -1,0 +1,107 @@
+"""The only module that runs `hermes kanban` and `hermes profile`."""
+import json
+import subprocess
+from dataclasses import dataclass, field
+from typing import Callable
+
+Runner = Callable[[list[str], "str | None"], tuple[int, str, str]]  # (argv, stdin) -> (rc, stdout, stderr)
+
+TIMEOUT_SECONDS = 180
+ACTOR = "open-factory"
+
+
+class BoardError(Exception):
+    """A hermes command failed; the message ends with the last 300 characters of stderr."""
+
+
+@dataclass
+class Comment:
+    author: str
+    body: str
+    created_at: int
+
+
+@dataclass
+class TaskInfo:
+    id: str
+    status: str
+    assignee: "str | None"
+    summary: "str | None"
+    comments: list[Comment] = field(default_factory=list)
+
+
+def _subprocess_runner(argv: list[str], stdin: "str | None") -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {TIMEOUT_SECONDS} s"
+    return p.returncode, p.stdout, p.stderr
+
+
+class Board:
+    def __init__(self, run: "Runner | None" = None):
+        self._run = run or _subprocess_runner
+
+    def _do(self, argv: list[str], stdin: "str | None" = None) -> str:
+        rc, out, err = self._run(argv, stdin)
+        if rc != 0:
+            raise BoardError(f"`{' '.join(argv[:5])}` exited {rc}: {err[-300:]}")
+        return out
+
+    def _kanban(self, board: str, *args: str, stdin: "str | None" = None) -> str:
+        return self._do(["hermes", "kanban", "--board", board, *args], stdin)
+
+    def ensure_board(self, slug: str, name: str) -> None:
+        rc, _, err = self._run(["hermes", "kanban", "boards", "create", slug, "--name", name], None)
+        if rc == 0:
+            return
+        listing = self._do(["hermes", "kanban", "boards", "list"])
+        if slug not in listing.split():
+            raise BoardError(f"`hermes kanban boards create` exited {rc} and board '{slug}' is not listed: {err[-300:]}")
+
+    def remove_board(self, slug: str) -> None:
+        self._do(["hermes", "kanban", "boards", "rm", slug])
+
+    def create_task(self, board: str, *, title: str, body: str, assignee: str, workdir: str,
+                    key: str, parent: "str | None" = None) -> str:
+        args = ["create", title, "--body-file", "-", "--assignee", assignee, "--workspace", f"dir:{workdir}",
+                "--idempotency-key", key, "--created-by", ACTOR, "--json"]
+        if parent is not None:
+            args += ["--parent", parent]
+        out = self._kanban(board, *args, stdin=body)
+        try:
+            return str(json.loads(out)["id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise BoardError(f"`hermes kanban create` printed no task id: {out[-300:]}") from exc
+
+    def show(self, board: str, task_id: str) -> TaskInfo:
+        out = self._kanban(board, "show", task_id, "--json")
+        try:
+            data = json.loads(out)
+            task = data["task"]
+            comments = [Comment(str(c.get("author")), str(c.get("body")), int(c.get("created_at") or 0))
+                        for c in data.get("comments") or []]
+            return TaskInfo(str(task.get("id", task_id)), str(task["status"]), task.get("assignee"),
+                            data.get("latest_summary"), comments)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise BoardError(f"`hermes kanban show` printed unexpected output: {out[-300:]}") from exc
+
+    def comment(self, board: str, task_id: str, text: str) -> None:
+        self._kanban(board, "comment", task_id, "--author", ACTOR, text)
+
+    def block(self, board: str, task_id: str, reason: str) -> None:
+        self._kanban(board, "block", task_id, "--kind", "needs_input", reason)
+
+    def unblock(self, board: str, task_id: str) -> None:
+        self._kanban(board, "unblock", task_id)
+
+    def archive(self, board: str, task_ids: list[str]) -> None:
+        self._kanban(board, "archive", *task_ids)
+
+    def link(self, board: str, parent: str, child: str) -> None:
+        self._kanban(board, "link", parent, child)
+
+    def delete_profile(self, name: str) -> None:
+        self._do(["hermes", "profile", "delete", "-y", name])

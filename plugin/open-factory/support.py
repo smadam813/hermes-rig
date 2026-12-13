@@ -1,21 +1,20 @@
 """Sort a factory into what this runtime honours, accepts without enforcing, or refuses."""
-import os
 from pathlib import Path
 
 from ruamel.yaml import YAML
 
 try:
+    from . import paths
     from .findings import Finding, error, info, warning
 except ImportError:
+    import paths
     from findings import Finding, error, info, warning
-
-DEFAULT_HOME = "/opt/data/open-factory"
 
 
 def load_settings(path: Path | None = None) -> dict:
     """Plugin settings from YAML; default $OPEN_FACTORY_HOME/settings.yaml. A missing file is {}."""
     if path is None:
-        path = Path(os.environ.get("OPEN_FACTORY_HOME", DEFAULT_HOME)) / "settings.yaml"
+        path = paths.home() / "settings.yaml"
     path = Path(path)
     if not path.is_file():
         return {}
