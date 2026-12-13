@@ -98,8 +98,41 @@ class Spawn(TmpDirMixin, unittest.TestCase):
         self.fake.tasks[self.foreman_task]["status"] = "blocked"
         self.rt.reconcile()
         self.assertEqual(self.status_of(), "running")
-        self.rt.task_blocked(child, "waiting")   # a child that waits too
+        self.rt.spawn(child, "of-demo-helper", "peer", "dig deeper")
+        self.rt.task_blocked(child, "waiting")   # a child that waits for its own spawned worker
         self.assertEqual(self.status_of(), "running")
+
+    def test_a_blocked_child_with_no_other_open_spawn_pauses(self):
+        child = self.spawn_as_foreman("helper")["task"]
+        self.rt.task_blocked(child, "stuck")
+        self.assertEqual(self.status_of(), "paused")
+
+    def test_resume_after_a_finished_child_unblocks_the_foreman(self):
+        child = self.spawn_as_foreman("helper", "look it up")["task"]
+        self.fake.finish(child, "found")
+        self.rt.task_completed(child, "found")
+        self.fake.block("of-demo", self.foreman_task, "stuck")
+        self.rt.task_blocked(self.foreman_task, "stuck")
+        self.assertEqual(self.status_of(), "paused")
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.status_of(), "running")
+        self.assertEqual(self.fake.tasks[self.foreman_task]["status"], "ready")
+        self.assertEqual(self.fake.calls[-1], ("unblock", "of-demo", self.foreman_task))
+        self.assertEqual(list(self.fake.tasks), [self.foreman_task, child])
+        with self.store.tx() as c:
+            self.assertEqual([(a["kind"], a["state"]) for a in rows(c, "SELECT * FROM assignments ORDER BY id")],
+                             [("single", "active"), ("spawn", "finished")])
+
+    def test_resume_queues_a_paused_spawned_child_again_with_its_own_prompt(self):
+        child = self.spawn_as_foreman("helper", "look it up")["task"]
+        self.rt.task_blocked(child, "stuck")   # the board shows it ready again: nothing to unblock
+        self.assertEqual(self.status_of(), "paused")
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.status_of(), "running")
+        with self.store.tx() as c:
+            a = one(c, "SELECT * FROM assignments ORDER BY id DESC LIMIT 1")
+        self.assertEqual((a["kind"], a["worker"], a["state"], a["note"]), ("spawn", "helper", "active", "look it up"))
+        self.assertIn("## Your task\n\nlook it up", self.fake.tasks[a["task_id"]]["body"])
 
     def test_a_block_without_a_spawned_child_still_pauses(self):
         self.rt.task_blocked(self.foreman_task, "stuck")

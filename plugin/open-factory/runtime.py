@@ -620,8 +620,8 @@ class Runtime:
             if run["status"] not in ACTIVE_RUN:
                 return
             if a["kind"] in ("single", "spawn") and one(
-                    c, "SELECT 1 AS x FROM assignments WHERE run_id=? AND kind='spawn' "
-                       "AND state NOT IN ('finished', 'abandoned')", run["id"]) is not None:
+                    c, "SELECT 1 AS x FROM assignments WHERE run_id=? AND kind='spawn' AND id!=? "
+                       "AND state NOT IN ('finished', 'abandoned')", run["id"], a["id"]) is not None:
                 return   # waiting for a spawned worker's result: a dependency wait, not a stop
             self._pause(c, run["id"], f"task {task_id} was blocked: {reason}")
 
@@ -679,35 +679,59 @@ class Runtime:
             raise RunError("not_paused", f"Run {run_id} is {run['status']}, not paused.")
         return run
 
+    @staticmethod
+    def _resume_target(c, run_id: str):
+        """The assignment a resume acts on: the newest one still open, else the newest (a spawned child that
+        finished must not stand in for the caller that paused)."""
+        return (one(c, "SELECT * FROM assignments WHERE run_id=? AND state NOT IN ('finished', 'abandoned') "
+                       "ORDER BY id DESC LIMIT 1", run_id)
+                or one(c, "SELECT * FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1", run_id))
+
     def resume(self, run_id: str) -> None:
         """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
 
-        A gate left open by the pause is settled the way a person's unblock settles it: from their comments."""
+        A task still blocked at its open gate goes back to waiting for its answer. A gate left open by the pause
+        whose task is no longer blocked is settled the way a person's unblock settles it: from their comments.
+        A run whose final task already handed off is done."""
         with self.store.read() as c:
             run = self._paused(c, run_id)
-            a = one(c, "SELECT * FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1", run_id)
+            a = self._resume_target(c, run_id)
             gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
         # A pending assignment has no task yet: the task to look at is the predecessor it waits for.
         watched = (a["task_id"] or a["after_task"]) if a is not None else None
         info = self.board.show(run["board"], watched) if watched else None
         blocked = info is not None and info.status == "blocked"
         answer = None
-        if gate is not None:
+        if gate is not None and not blocked:
             answer = self._person_answer(run, gate, info) if info is not None and a["task_id"] else NO_ANSWER
         now = self.now()
         with self.store.tx() as c:   # store first ...
             self._paused(c, run_id)
-            if gate is not None:
+            a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"]) if a is not None else None
+            gate = one(c, "SELECT * FROM gates WHERE id=?", gate["id"]) if gate is not None else None
+            gate_open = gate is not None and gate["state"] == "open"
+            if a is not None and a["state"] == "handed_off" and a["final"] and not blocked:
+                update(c, "assignments", a["id"], state="finished")
+                update(c, "runs", run_id, status="done", pause_reason=None, updated_at=now)
+                event(c, run_id, "run_done", task=a["task_id"], summary=None)
+                return
+            if gate_open and blocked and a["task_id"] and a["state"] in ("active", "gated"):
+                update(c, "assignments", a["id"], state="gated")   # still waiting at its gate: leave it there
+                update(c, "runs", run_id, status="waiting", pause_reason=None, updated_at=now)
+                event(c, run_id, "run_resumed", task=None)
+                return
+            if gate_open and answer is not None:
                 self._record_answer(c, gate, answer)
+                a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"])
             if blocked:
                 if a["task_id"] and a["state"] in ("active", "gated"):
                     update(c, "assignments", a["id"], state="active")
             elif a is not None and a["state"] != "pending":   # a pending one still waits for its predecessor
                 if a["state"] in ("active", "gated"):
                     update(c, "assignments", a["id"], state="abandoned")
+                note = a["note"] if a["kind"] == "spawn" else RETRY_NOTE   # a spawned task keeps its prompt
                 insert(c, "assignments", run_id=run_id, kind=a["kind"], worker=a["worker"], scope=a["scope"],
-                       stage=a["stage"], attempt=1, state="pending", after_task=None, note=RETRY_NOTE,
-                       created_at=now)
+                       stage=a["stage"], attempt=1, state="pending", after_task=None, note=note, created_at=now)
             update(c, "runs", run_id, status="running", pause_reason=None, updated_at=now)
             event(c, run_id, "run_resumed", task=watched if blocked else None)
         if blocked:   # ... board second

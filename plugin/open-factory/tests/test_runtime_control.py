@@ -152,21 +152,71 @@ class Control(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_row()["status"], "running")
         self.assertEqual(self.rt.advance("t1", F, to="two", outputs="x")["result"], "continue")
 
-    def test_resume_a_run_paused_while_gated_settles_the_gate(self):
+    def test_resume_at_a_gate_still_blocked_leaves_the_gate_open(self):
         self.start(GATED)
         self.rt.advance("t1", F, to="end", outputs="o")
         with self.store.tx() as c:   # paused while the gate was open: the gated task is blocked on the board
             c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
         calls = len(self.fake.calls)
         self.rt.resume(self.run_id)
-        self.assertEqual(self.fake.calls[calls:], [("comment", "of-demo", "t1", "Run resumed."),
-                                                   ("unblock", "of-demo", "t1")])
-        self.assertEqual(self.assignments(), [("t1", "active")])
-        self.assertEqual(self.run_row()["status"], "running")
+        self.assertEqual(self.fake.calls[calls:], [])
+        self.assertEqual(self.assignments(), [("t1", "gated")])
+        run = self.run_row()
+        self.assertEqual((run["status"], run["pause_reason"]), ("waiting", None))
+        with self.store.tx() as c:
+            self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")], [("open", None)])
+        self.assertEqual(self.rt.answer(self.run_id, "customers"), "g")
+        self.assertEqual(self.fake.tasks["t1"]["status"], "ready")
+        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "run_complete")
+
+    def test_resume_settles_a_gate_a_person_unblocked_from_their_comments(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+            opened_at = one(c, "SELECT opened_at FROM gates")["opened_at"]
+        self.fake.human_comment("t1", "customers", at=opened_at + 1)
+        self.fake.unblock("of-demo", "t1")
+        self.rt.resume(self.run_id)
         with self.store.tx() as c:
             self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")],
-                             [("answered", NO_ANSWER)])
-        self.assertEqual(self.rt.advance("t1", F, to="end", outputs="o")["result"], "run_complete")
+                             [("answered", "customers")])
+        self.assertEqual(self.run_row()["status"], "running")
+
+    def test_resume_does_not_answer_a_gate_answered_meanwhile(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+            opened_at = one(c, "SELECT opened_at FROM gates")["opened_at"]
+        self.fake.human_comment("t1", "teal", at=opened_at + 1)
+        self.fake.unblock("of-demo", "t1")
+        real_show = self.fake.show
+
+        def show(board, task_id):   # `hermes factory answer` lands while resume talks to the board
+            self.fake.show = real_show
+            self.rt.answer(self.run_id, "customers")
+            return real_show(board, task_id)
+
+        self.fake.show = show
+        self.rt.resume(self.run_id)
+        with self.store.tx() as c:
+            self.assertEqual([(g["state"], g["answer"]) for g in rows(c, "SELECT * FROM gates")],
+                             [("answered", "customers")])
+            self.assertEqual(len(rows(c, "SELECT * FROM events WHERE kind='gate_answered'")), 1)
+
+    def test_resume_of_a_run_whose_final_task_handed_off_ends_it(self):
+        self.start(LINEAR)
+        self.rt.advance("t1", F, to="two", outputs="x")
+        self.assertEqual(self.rt.advance("t1", F, to="end")["result"], "run_complete")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.run_row()["status"], "done")
+        self.assertEqual(self.assignments(), [("t1", "finished")])
+        self.assertEqual(list(self.fake.tasks), ["t1"])
+        with self.store.tx() as c:
+            self.assertIsNotNone(one(c, "SELECT * FROM events WHERE kind='run_done'"))
 
     def test_resume_unblocks_the_predecessor_a_pending_hand_off_waits_for(self):
         self.start(HANDOFF)
