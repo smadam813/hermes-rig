@@ -3,16 +3,19 @@ import json
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
     from . import compile as compiler, engine, paths, prompts, repos
+    from .board import ACTOR as BOARD_ACTOR
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
     from .store import Store, event, insert, one, rows, update
 except ImportError:
     import compile as compiler
     import engine
+    from board import ACTOR as BOARD_ACTOR
     import paths
     import prompts
     import repos
@@ -20,10 +23,12 @@ except ImportError:
     from resolve import slug as slugify
     from store import Store, event, insert, one, rows, update
 
-__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "RunError", "Runtime"]
+__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RunError", "Runtime"]
 
 MAX_REQUEUES = 2   # rule 9: a stage that ends without a legal advance is queued again at most this often
 ACTIVE_RUN = ("running", "waiting")
+NO_ANSWER = "(unblocked without an answer)"   # a gated task was unblocked with no comment from a person
+BLOCK_REASON_CHARS = 200
 
 
 class RunError(Exception):
@@ -37,6 +42,15 @@ class RunError(Exception):
 def _internal(exc: Exception) -> dict:
     return {"result": "error", "error": "internal",
             "message": f"The factory tool failed ({type(exc).__name__}: {exc}); stop and report this."}
+
+
+@dataclass
+class _GateOpened:
+    """A gate was opened in the store; the board must still be told (store first, board second)."""
+    board: str
+    task_id: str
+    gate: str
+    question: str
 
 
 class Runtime:
@@ -121,7 +135,7 @@ class Runtime:
             run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
             if run is None:
                 raise RunError("unknown_run", f"No run {run_id}.")
-            if run["status"] in ("cancelled", "done"):
+            if run["status"] in ("cancelled", "done", "paused"):
                 return []
             pending = rows(c, "SELECT * FROM assignments WHERE run_id=? AND state='pending' ORDER BY id", run_id)
             history = self._history(c, run_id)
@@ -191,7 +205,9 @@ class Runtime:
                                                visit["id"] if visit else None)}
         gates = [{"name": g.name, "when": g.when, "prompt": g.prompt, "outputs": g.outputs,
                   "state": answers[g.name]["state"] if g.name in answers else "pending",
+                  "question": answers[g.name]["question"] if g.name in answers else None,
                   "answer": answers[g.name]["answer"] if g.name in answers else None} for g in stage.gates]
+        answered = [g["name"] for g in gates if g["state"] == "answered"]
         draft = None
         if visit is not None and any(visit[k] is not None for k in ("draft_outputs", "draft_to", "draft_reason")):
             draft = {"outputs": visit["draft_outputs"], "to": visit["draft_to"], "reason": visit["draft_reason"]}
@@ -200,28 +216,168 @@ class Runtime:
                 "gates": gates, "next": edges if drives else [], "you_choose_next": drives, "draft": draft,
                 "history": history,
                 "instructions": prompts.work_instructions(you_choose_next=drives,
-                                                          outputs_expected=bool(stage.outputs))}
+                                                          outputs_expected=bool(stage.outputs),
+                                                          answered=answered)}
 
-    def status(self, task_id: str | None, profile: str | None) -> dict:
+    def _tool(self, task_id: str | None, profile: str | None, act: Callable) -> dict:
+        """Run one worker tool: the shared checks, then a web-UI gate answer if any, then `act(c, run, a, compiled)`."""
         try:
             with self.store.tx() as c:
                 got = self._check(c, task_id, profile)
                 if isinstance(got, dict):
                     return got
-                return self._status(c, *got)
+                gated = got[1]["state"] == "gated"
+            if gated:   # the worker is running a gated task, so a person unblocked it (Review Focus 2)
+                self._settle_from_comments(task_id)
+            with self.store.tx() as c:
+                got = self._check(c, task_id, profile)
+                if isinstance(got, dict):
+                    return got
+                result = act(c, *got)
+            if isinstance(result, _GateOpened):
+                return self._block_for_gate(result)
+            return result
         except Exception as exc:  # a tool handler never raises
             return _internal(exc)
+
+    def status(self, task_id: str | None, profile: str | None) -> dict:
+        return self._tool(task_id, profile, self._status)
 
     def advance(self, task_id: str | None, profile: str | None, *, outputs: str | None = None,
                 to: str | None = None, reason: str | None = None, gates: dict | None = None) -> dict:
-        try:
-            with self.store.tx() as c:
-                got = self._check(c, task_id, profile)
-                if isinstance(got, dict):
-                    return got
-                return self._advance(c, *got, outputs=outputs, to=to, reason=reason, gates=gates)
-        except Exception as exc:  # a tool handler never raises
-            return _internal(exc)
+        return self._tool(task_id, profile, lambda c, run, a, compiled: self._advance(
+            c, run, a, compiled, outputs=outputs, to=to, reason=reason, gates=gates))
+
+    def open_gate(self, task_id: str | None, profile: str | None, gate: str, question: str | None) -> dict:
+        """The factory_gate tool: open a gate on the current stage early, or ask a follow-up after an answer."""
+        return self._tool(task_id, profile, lambda c, run, a, compiled: self._open_gate(
+            c, run, a, compiled, gate, question))
+
+    def _open_gate(self, c, run, a, compiled, name: str, question: str | None):
+        if a["kind"] != "work" or a["state"] == "handed_off":
+            return prompts.rejection("no_stage")
+        stage = compiled.blueprint.stages[a["stage"]]
+        gate = next((g for g in stage.gates if g.name == name), None)
+        if gate is None:
+            return prompts.rejection("unknown_gate", gate=name, declared=[g.name for g in stage.gates])
+        visit = self._latest_visit(c, run["id"], stage.name)
+        latest = self._latest_gate(c, visit["id"], name)
+        if latest is not None and latest["state"] == "open":
+            return prompts.rejection("gate_open", gate=name)
+        return self._open(c, run, a, visit, gate, question=question)
+
+    # --- Gates -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _latest_gate(c, visit_id: int, name: str):
+        return one(c, "SELECT * FROM gates WHERE visit_id=? AND name=? ORDER BY id DESC LIMIT 1", visit_id, name)
+
+    def _open(self, c, run, a, visit, gate, *, question: str | None = None, holds: bool | None = None,
+              holds_reason: str | None = None, draft: dict | None = None) -> _GateOpened:
+        """Record an open gate in the store (step 1); the caller tells the board after the commit."""
+        now = self.now()
+        question = question or gate.prompt or gate.name
+        insert(c, "gates", run_id=run["id"], visit_id=visit["id"], name=gate.name, state="open",
+               holds=None if holds is None else int(holds), holds_reason=holds_reason, question=question,
+               opened_at=now)
+        if draft is not None:
+            update(c, "visits", visit["id"], draft_outputs=draft["outputs"], draft_to=draft["to"],
+                   draft_reason=draft["reason"])
+        update(c, "assignments", a["id"], state="gated")
+        update(c, "runs", run["id"], status="waiting", updated_at=now)
+        event(c, run["id"], "gate_opened", task=a["task_id"], gate=gate.name, question=question)
+        return _GateOpened(run["board"], a["task_id"], gate.name, question)
+
+    def _block_for_gate(self, opened: _GateOpened) -> dict:
+        self.board.comment(opened.board, opened.task_id, f"Gate {opened.gate}: {opened.question}")
+        self.board.block(opened.board, opened.task_id,
+                         f"Gate {opened.gate}: {opened.question[:BLOCK_REASON_CHARS]}")
+        return {"result": "gate_opened", "gate": opened.gate,
+                "instructions": prompts.gate_opened_instructions(opened.gate)}
+
+    def _check_gates(self, c, run, a, stage, visit, *, outputs, to, reason, gates):
+        """Walk the stage's gates in declared order (rule 6).
+
+        Returns None when every gate is settled, a rejection dict, or a _GateOpened. A rejection writes nothing.
+        """
+        decisions = gates if isinstance(gates, dict) else {}
+        skips = []
+        opening = None
+        for gate in stage.gates:
+            latest = self._latest_gate(c, visit["id"], gate.name)
+            if latest is not None and latest["state"] in ("answered", "skipped"):
+                continue
+            if latest is not None and latest["state"] == "open":
+                return prompts.rejection("gate_open", gate=gate.name)
+            if gate.when is None:
+                opening = dict(gate=gate)
+                break
+            decision = decisions.get(gate.name)
+            if not (isinstance(decision, dict) and isinstance(decision.get("holds"), bool)
+                    and isinstance(decision.get("reason"), str)):
+                return prompts.rejection("gate_decision_required", gate=gate.name, when=gate.when)
+            if decision["holds"]:
+                opening = dict(gate=gate, holds=True, holds_reason=decision["reason"])
+                break
+            skips.append((gate.name, decision["reason"]))
+        for name, why in skips:
+            insert(c, "gates", run_id=run["id"], visit_id=visit["id"], name=name, state="skipped", holds=0,
+                   holds_reason=why)
+        if opening is None:
+            return None
+        return self._open(c, run, a, visit, draft={"outputs": outputs, "to": to, "reason": reason}, **opening)
+
+    def _record_answer(self, c, gate_row, text: str) -> str | None:
+        """Settle an open gate with `text`. Returns the gated task's id, if there is one."""
+        now = self.now()
+        update(c, "gates", gate_row["id"], state="answered", answer=text, answered_at=now)
+        a = one(c, "SELECT * FROM assignments WHERE run_id=? AND state='gated' ORDER BY id DESC LIMIT 1",
+                gate_row["run_id"])
+        if a is not None:
+            update(c, "assignments", a["id"], state="active")
+        run = one(c, "SELECT * FROM runs WHERE id=?", gate_row["run_id"])
+        if run["status"] == "waiting":
+            update(c, "runs", run["id"], status="running", updated_at=now)
+        event(c, run["id"], "gate_answered", gate=gate_row["name"], task=a["task_id"] if a else None)
+        return a["task_id"] if a is not None else None
+
+    def answer(self, run_id: str, text: str) -> str:
+        """`hermes factory answer`: record the answer, then comment and unblock (finding 4). Returns the gate name."""
+        with self.store.tx() as c:
+            run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
+            if run is None:
+                raise RunError("unknown_run", f"No run {run_id}.")
+            gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
+            if gate is None:
+                raise RunError("no_open_gate", f"Run {run_id} has no open gate.")
+            task_id = self._record_answer(c, gate, text)
+        if task_id is not None:
+            self.board.comment(run["board"], task_id, f"Gate {gate['name']} answer: {text}")
+            self.board.unblock(run["board"], task_id)
+        return gate["name"]
+
+    def _settle_from_comments(self, task_id: str) -> None:
+        """A gated task is running again or finished: a person answered on the board (comment, then unblock).
+
+        The answer is the person's comments since the gate opened, joined by a blank line, else NO_ANSWER.
+        """
+        with self.store.tx() as c:
+            a = one(c, "SELECT * FROM assignments WHERE task_id=?", task_id)
+            if a is None or a["state"] != "gated":
+                return
+            run = one(c, "SELECT * FROM runs WHERE id=?", a["run_id"])
+            gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run["id"])
+        if gate is None:
+            return
+        info = self.board.show(run["board"], task_id)
+        if info.status == "blocked":   # still waiting: the worker called a tool before its run stopped
+            return
+        since = int(gate["opened_at"] or 0)   # board comments carry whole seconds
+        said = [cm.body for cm in info.comments if cm.created_at >= since and cm.author != BOARD_ACTOR]
+        with self.store.tx() as c:
+            again = one(c, "SELECT * FROM gates WHERE id=?", gate["id"])
+            if again["state"] == "open":
+                self._record_answer(c, again, "\n\n".join(said) if said else NO_ANSWER)
 
     def _advance(self, c, run, a, compiled, *, outputs, to, reason, gates) -> dict:
         if a["state"] == "handed_off":
@@ -242,7 +398,12 @@ class Runtime:
                 return prompts.rejection("to_required", legal=legal)
             if to not in legal:
                 return prompts.rejection("illegal_to", to=to, legal=legal)
-        # Gates (Task 7) are checked here, before anything is recorded.
+        if a["kind"] == "work" and stage.gates:
+            visit = self._latest_visit(c, run["id"], stage.name)
+            held = self._check_gates(c, run, a, stage, visit, outputs=outputs, to=to if drives else None,
+                                     reason=reason, gates=gates)
+            if held is not None:
+                return held
         now = self.now()
         if a["kind"] == "work":
             visit = self._latest_visit(c, run["id"], stage.name)
@@ -309,6 +470,7 @@ class Runtime:
 
     def task_completed(self, task_id: str, summary: str | None = None) -> None:
         """The board says the task is done. Safe to call twice, and from any process."""
+        self._settle_from_comments(task_id)   # a gated task finished: settle its gate, then requeue as active
         with self.store.tx() as c:
             a = one(c, "SELECT * FROM assignments WHERE task_id=?", task_id)
             if a is None or a["state"] in ("finished", "abandoned"):

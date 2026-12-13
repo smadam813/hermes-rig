@@ -63,6 +63,11 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     run.add_argument("request", help="What the factory should do")
     run.add_argument("--stage", help="Start at this stage instead of the blueprint's start")
     run.add_argument("--json", action="store_true", help="Print the run as JSON")
+    ans = sub.add_parser("answer", help="Answer a run's open gate",
+                         description="Record the answer to a run's open gate, comment it on the task and unblock it. "
+                                     "Exit 0: answered; 1: no open gate, or the board failed; 2: unknown run.")
+    ans.add_argument("run", help="Run id")
+    ans.add_argument("text", help="The answer")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
@@ -196,6 +201,28 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _answer(args: argparse.Namespace) -> int:
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    runtime = Runtime(Store(), BOARD_FACTORY(), settings)
+    try:
+        gate = runtime.answer(args.run, args.text)
+    except RunError as exc:
+        if exc.code == "no_open_gate":
+            print(f"Run {args.run} has no open gate.", file=sys.stderr)
+            return 1
+        print(str(exc), file=sys.stderr)
+        return 2
+    except BoardError as exc:
+        print(f"Failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Answered gate {gate} on run {args.run}.")
+    return 0
+
+
 def dispatch(args: argparse.Namespace) -> int:
     """Run the parsed command; returns the process exit code."""
     command = getattr(args, "factory_command", None)
@@ -210,6 +237,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _list(args)
     if command == "run":
         return _run(args)
+    if command == "answer":
+        return _answer(args)
     if command == "remove":
         return _remove(args)
     print("usage: hermes factory <command> (try: hermes factory --help)", file=sys.stderr)

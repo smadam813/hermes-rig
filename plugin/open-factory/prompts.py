@@ -93,11 +93,28 @@ def rejection(code: str, **detail) -> dict:
                        f"{_targets(detail.get('legal', []))}.",
         "illegal_to": f"`{detail.get('to')}` is not a legal next stage; call factory_advance again with `to` "
                       f"set to one of: {_targets(detail.get('legal', []))}.",
+        "gate_decision_required": f"Gate `{detail.get('gate')}` applies only when: {detail.get('when')}. Call "
+                                  "factory_advance again with `gates` set to "
+                                  f"{{\"{detail.get('gate')}\": {{\"holds\": true or false, \"reason\": \"why\"}}}}.",
+        "gate_open": f"Gate `{detail.get('gate')}` is waiting for a person's answer; stop work on this task now "
+                     "and call no more tools.",
+        "no_stage": "This task is not working on a stage, so it has no gate to open; carry on with what "
+                    "factory_status says.",
+        "unknown_gate": f"`{detail.get('gate')}` is not a gate on this stage; the stage's gates are: "
+                        f"{_targets(detail.get('declared', []))}.",
     }
     return {"result": "rejected", "error": code, "message": messages[code]}
 
 
-def work_instructions(*, you_choose_next: bool, outputs_expected: bool) -> str:
+def work_instructions(*, you_choose_next: bool, outputs_expected: bool, answered: list[str] | None = None) -> str:
+    if answered:
+        names = ", ".join(f"`{n}`" for n in answered)
+        again = ("call factory_advance again (your earlier attempt is under `draft`; you may choose a different "
+                 "`to`)" if you_choose_next else
+                 "call factory_advance again (your earlier attempt is under `draft`)")
+        return (f"A person has answered gate {names}; the answer is under `gates`. If the answer gives what the "
+                f"gate's `outputs` asks for, {again}. If it does not, call factory_gate with that gate's name and "
+                "a follow-up question.")
     what = "with `outputs` (what you produced, as text)" if outputs_expected else \
         "with `outputs` (a short account of what you did)"
     if you_choose_next:
@@ -133,3 +150,9 @@ def handoff_instructions(next_worker: str) -> str:
 def run_complete_instructions() -> str:
     return ("Recorded: the run has reached its end. Call kanban_complete now with the final outputs as the "
             "summary, then stop.")
+
+
+def gate_opened_instructions(gate: str) -> str:
+    return (f"Gate `{gate}` is open and this task is now waiting for a person to answer it. Stop now: call no "
+            "more tools and do not complete the task. When the answer arrives the task runs again and "
+            "factory_status will show it.")

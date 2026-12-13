@@ -84,3 +84,46 @@ class RunCommand(TmpDirMixin, unittest.TestCase):
         code, _, err = run_cli(["run", "demo", "  "], board=FakeBoard())
         self.assertEqual(code, 2)
         self.assertIn("usage", err)
+
+
+class AnswerCommand(TmpDirMixin, unittest.TestCase):
+    GATED = ("blueprint:\n  worker: foreman\n  start: {to: one}\n  stages:\n"
+             "    one:\n      worker: foreman\n      prompt: p\n      gates:\n        g: {prompt: 'Which?', outputs: a choice}\n"
+             "      to: end\n")
+
+    def started(self):
+        from helpers import MINIMAL_FACTORY
+        home, board = self.tmp / "home", FakeBoard()
+        root = make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY + self.GATED})
+        self.assertEqual(run_cli(["apply", str(root)], home=home, board=board)[0], 0)
+        code, out, err = run_cli(["run", "demo", "build it", "--json"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        return home, board, json.loads(out)["run"]
+
+    def test_answer_prints_gate_name(self):
+        home, board, run_id = self.started()
+        board.tasks["t1"]["status"] = "blocked"
+        import store as store_mod
+        from helpers import plugin_env
+        with plugin_env(home, home / "hermes-root"):
+            with store_mod.Store().tx() as c:
+                visit = c.execute("SELECT id FROM visits WHERE run_id=?", (run_id,)).fetchone()["id"]
+                c.execute("INSERT INTO gates (run_id, visit_id, name, state, question, opened_at) "
+                          "VALUES (?, ?, 'g', 'open', 'Which?', 1)", (run_id, visit))
+                c.execute("UPDATE assignments SET state='gated' WHERE run_id=?", (run_id,))
+                c.execute("UPDATE runs SET status='waiting' WHERE id=?", (run_id,))
+        code, out, err = run_cli(["answer", run_id, "blue"], home=home, board=board)
+        self.assertEqual((code, out.strip()), (0, f"Answered gate g on run {run_id}."), err)
+        self.assertEqual(board.calls[-2:], [("comment", "of-demo", "t1", "Gate g answer: blue"),
+                                            ("unblock", "of-demo", "t1")])
+
+    def test_answer_without_gate_exits_1(self):
+        home, board, run_id = self.started()
+        code, out, err = run_cli(["answer", run_id, "blue"], home=home, board=board)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err.strip(), f"Run {run_id} has no open gate.")
+
+    def test_answer_unknown_run_exits_2(self):
+        code, out, err = run_cli(["answer", "rnothing", "blue"], board=FakeBoard())
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("rnothing", err)
