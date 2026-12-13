@@ -237,6 +237,30 @@ class Gates(TmpDirMixin, unittest.TestCase):
         self.resume_worker("t1")
         self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["result"], "continue")
 
+    def test_second_gate_cannot_open_while_one_is_open(self):
+        self.start(ORDERED)
+        self.assertEqual(self.rt.open_gate("t1", F, "second", "Is it risky?")["result"], "gate_opened")
+        # the worker ignores "stop" and asks about another gate while its task is still blocked
+        r = self.rt.open_gate("t1", F, "first", "First?")
+        self.assertEqual((r["result"], r["error"]), ("rejected", "gate_open"))
+        self.assertIn("second", r["message"])
+        r = self.rt.advance("t1", F, to="two", outputs="o")
+        self.assertEqual(r["error"], "gate_open")
+        self.assertEqual([(g["name"], g["state"]) for g in self.gate_rows()], [("second", "open")])
+        self.assertEqual(len(self.board_calls("block")), 1)
+        self.assertEqual(self.rt.answer(self.run_id, "no"), "second")
+        self.resume_worker("t1")
+        r = self.rt.advance("t1", F, to="two", outputs="o")
+        self.assertEqual((r["result"], r["gate"]), ("gate_opened", "first"))
+
+    def test_gated_assignment_rejects_a_new_gate_even_without_an_open_row_on_the_visit(self):
+        self.start(ORDERED)
+        self.rt.open_gate("t1", F, "first", "q")
+        with self.store.tx() as c:   # the open row belongs to an older visit of the run
+            c.execute("UPDATE gates SET visit_id=-1")
+        self.assertEqual(self.rt.open_gate("t1", F, "second", "q")["error"], "gate_open")
+        self.assertEqual(len(self.gate_rows()), 1)
+
     def test_factory_gate_unknown_name_lists_declared_gates(self):
         self.start(ORDERED)
         r = self.rt.open_gate("t1", F, "nope", "q")
@@ -294,6 +318,20 @@ class Gates(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.rt.open_gate("t1", F, "g", "follow-up?")["result"], "gate_opened")
         self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()],
                          [("answered", NO_ANSWER), ("open", None)])
+
+    def test_worker_comments_are_not_taken_as_the_answer(self):
+        self.start()
+        self.rt.advance("t1", F, to="two", outputs="o")
+        opened_at = self.gate_rows()[0]["opened_at"]
+        self.fake.tasks["t1"]["comments"].append((F, "I am waiting for an answer", opened_at + 1))
+        self.resume_worker("t1")
+        self.assertEqual(self.rt.status("t1", F)["gates"][0]["answer"], NO_ANSWER)
+        self.rt.open_gate("t1", F, "g", "Again: who is it for?")
+        opened_at = self.gate_rows()[-1]["opened_at"]
+        self.fake.tasks["t1"]["comments"].append((A, "worker a chimes in", opened_at + 1))
+        self.fake.human_comment("t1", "customers", at=opened_at + 2)
+        self.resume_worker("t1")
+        self.assertEqual(self.rt.status("t1", F)["gates"][0]["answer"], "customers")
 
     def test_unblocked_without_a_comment_records_no_answer(self):
         self.start()

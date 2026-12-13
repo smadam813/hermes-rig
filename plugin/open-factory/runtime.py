@@ -261,12 +261,23 @@ class Runtime:
         if gate is None:
             return prompts.rejection("unknown_gate", gate=name, declared=[g.name for g in stage.gates])
         visit = self._latest_visit(c, run["id"], stage.name)
-        latest = self._latest_gate(c, visit["id"], name)
-        if latest is not None and latest["state"] == "open":
-            return prompts.rejection("gate_open", gate=name)
+        held = self._held_open(c, a, visit)
+        if held is not None:
+            return held
         return self._open(c, run, a, visit, gate, question=question)
 
     # --- Gates -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _held_open(c, a, visit):
+        """At most one gate is open per run: a gated task, or any open gate on the visit, rejects a new one."""
+        row = one(c, "SELECT name FROM gates WHERE visit_id=? AND state='open' ORDER BY id LIMIT 1", visit["id"])
+        if row is not None:
+            return prompts.rejection("gate_open", gate=row["name"])
+        if a["state"] == "gated":
+            row = one(c, "SELECT name FROM gates WHERE run_id=? AND state='open' ORDER BY id LIMIT 1", a["run_id"])
+            return prompts.rejection("gate_open", gate=row["name"] if row else "")
+        return None
 
     @staticmethod
     def _latest_gate(c, visit_id: int, name: str):
@@ -300,6 +311,9 @@ class Runtime:
 
         Returns None when every gate is settled, a rejection dict, or a _GateOpened. A rejection writes nothing.
         """
+        held = self._held_open(c, a, visit)
+        if held is not None:
+            return held
         decisions = gates if isinstance(gates, dict) else {}
         skips = []
         opening = None
@@ -373,7 +387,10 @@ class Runtime:
         if info.status == "blocked":   # still waiting: the worker called a tool before its run stopped
             return
         since = int(gate["opened_at"] or 0)   # board comments carry whole seconds
-        said = [cm.body for cm in info.comments if cm.created_at >= since and cm.author != BOARD_ACTOR]
+        # Not a person: the plugin itself, or one of the factory's workers (`hermes kanban comment` defaults
+        # the author to $HERMES_PROFILE).
+        machines = {BOARD_ACTOR, *self._compiled(run["factory"]).profiles.values()}
+        said = [cm.body for cm in info.comments if cm.created_at >= since and cm.author not in machines]
         with self.store.tx() as c:
             again = one(c, "SELECT * FROM gates WHERE id=?", gate["id"])
             if again["state"] == "open":
