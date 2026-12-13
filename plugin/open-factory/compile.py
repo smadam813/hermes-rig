@@ -287,7 +287,7 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
                         checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=[],
                         blueprint=v.blueprint, resolved=resolved, tree=tree)
     # Written before the jobs are made, so a refused job still leaves the factory applied; then written again
-    # with the planned jobs that exist in Hermes, so `schedules` never lists a job that does not.
+    # with the planned jobs that were created; if the sync fails, with the `of-<slug>.` jobs Hermes holds.
     _write_compiled(factory_dir, compiled)
     created: list[automations.Job] = []
     try:

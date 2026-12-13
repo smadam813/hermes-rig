@@ -138,6 +138,7 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
     def test_a_failed_clear_lists_a_surviving_job_whose_name_is_no_longer_planned(self):
         compiled, board, store, settings = apply_tree(self, _tree(self, _nightly("old")))
         board.crons["x1"] = {"name": "of-other.keep", "schedule": "every 5m", "script": "s"}
+        board.crons["x2"] = {"name": "of-demo2.x", "schedule": "every 6m", "script": "s"}   # near-miss prefix
 
         def refuse(job_id):
             raise BoardError(f"`hermes cron remove` failed for {job_id}")
@@ -147,6 +148,21 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
             compiler.apply(_tree(self, _nightly("new")), settings=settings, board=board, store=store)
         self.assertEqual(compiler.load_compiled("demo").schedules,
                          [{"job": "of-demo.old.main", "automation": "", "schedule": "0 2 * * *"}])
+
+    def test_a_failed_clear_lists_every_surviving_job_that_shares_a_planned_name(self):
+        root = _tree(self, _nightly())
+        compiled, board, store, settings = apply_tree(self, root)
+        board.crons["d1"] = {"name": "of-demo.nightly.main", "schedule": "every 30m", "script": "s"}
+
+        def refuse(job_id):
+            raise BoardError(f"`hermes cron remove` failed for {job_id}")
+
+        board.cron_remove = refuse
+        with self.assertRaisesRegex(BoardError, "cron remove"):
+            compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertEqual(sorted(d["schedule"] for d in compiler.load_compiled("demo").schedules),
+                         ["0 2 * * *", "every 30m"])
+        self.assertEqual({d["automation"] for d in compiler.load_compiled("demo").schedules}, {"nightly"})
 
     def test_listed_schedules_fall_back_to_the_created_jobs_when_hermes_cannot_list(self):
         root = _tree(self, self.TWO)
