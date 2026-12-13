@@ -1,0 +1,16 @@
+schemaVersion: '0.1'
+name: jira-to-pr
+description: >-
+  Assigning or mentioning Warp on a Jira work item starts an agent session.
+  The foreman delegates the change to the implementation agent and returns
+  the pull request link to the work item.
+repositories:
+  - owner: acme
+    name: api-service
+integrations:
+  - type: jira
+workerDefaults:
+  model: auto
+  runner: linux-small
+x-warp:
+  alias: Jira Intake

@@ -1,0 +1,13 @@
+schemaVersion: '0.1'
+name: github-skill
+description: >-
+  Versions a shared GitHub skill. One foreman handles explicit requests in
+  one repository.
+repositories:
+  - owner: acme
+    name: api-service
+workerDefaults:
+  model: auto
+  runner: linux-small
+x-warp:
+  alias: GitHubSkill

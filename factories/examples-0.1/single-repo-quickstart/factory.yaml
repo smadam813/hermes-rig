@@ -1,0 +1,13 @@
+schemaVersion: '0.1'
+name: single-repo-quickstart
+description: >-
+  This factory turns labeled issues into pull requests in one repository.
+  A foreman routes work to an implementation agent.
+repositories:
+  - owner: acme
+    name: api-service
+workerDefaults:
+  model: auto
+  runner: linux-small
+x-warp:
+  alias: Quickstart

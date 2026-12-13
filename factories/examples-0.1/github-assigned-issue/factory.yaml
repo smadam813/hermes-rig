@@ -1,0 +1,14 @@
+schemaVersion: '0.1'
+name: github-assigned-issue
+description: >-
+  Assigning a labeled GitHub issue to the factory starts one scoped
+  implementation work item. The factory delivers a pull request for human
+  review.
+repositories:
+  - owner: acme
+    name: api-service
+workerDefaults:
+  model: auto
+  runner: linux-small
+x-warp:
+  alias: Acme

@@ -75,7 +75,8 @@ services:
       - ./plugin/open-factory:/plugin:ro
       - ./factories:/factories:ro
     environment:
-      FACTORY_EXAMPLES: /factories/examples
+      FACTORY_EXAMPLES: /factories/examples-0.1
+      FACTORY_EXAMPLES_V1ALPHA1: /factories/examples
       PYTHONDONTWRITEBYTECODE: "1"
 
 volumes:

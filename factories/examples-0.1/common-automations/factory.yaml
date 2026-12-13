@@ -1,0 +1,16 @@
+schemaVersion: '0.1'
+name: common-automations
+description: >-
+  This factory uses one maintenance agent to triage CI failures, audit
+  dependencies weekly, check documentation on push, and create issues
+  from Slack reactions.
+repositories:
+  - owner: acme
+    name: api-service
+integrations:
+  - type: slack
+workerDefaults:
+  model: auto
+  runner: linux-standard
+x-warp:
+  alias: Maintenance

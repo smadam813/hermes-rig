@@ -1,0 +1,15 @@
+schemaVersion: '0.1'
+name: self-hosted-worker
+description: >-
+  Runs the quickstart factory on a managed self-hosted worker. Warp
+  coordinates the factory, and runs execute on compute your team provides.
+repositories:
+  - owner: acme
+    name: api-service
+workerDefaults:
+  model: auto
+  runner: linux-worker
+  x-warp:
+    workerHost: factory-worker
+x-warp:
+  alias: On-Prem
