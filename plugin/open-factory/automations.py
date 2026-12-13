@@ -1,4 +1,5 @@
-"""A factory's schedule automations as Hermes cron jobs: what to create, and the sync with Hermes."""
+"""A factory's schedule automations as Hermes cron jobs: what to create, the sync with Hermes, and what a
+firing starts."""
 import re
 import shlex
 from dataclasses import dataclass
@@ -31,6 +32,45 @@ class Job:
     automation: str   # automation folder name, verbatim
     schedule: str     # what `hermes cron create` is given
     script: str       # file name inside the scripts folder
+
+
+@dataclass(frozen=True)
+class Launch:
+    request: str                    # the automation's body, stripped
+    worker: str | None              # a non-foreman target; None for the factory's normal start
+    entry_stage: str | None         # a stage target
+    model: str | None               # a per-run model that differs from the target worker's applied model
+    model_worker: str | None        # the worker `model` applies to; None when model is None
+    extra_repos: tuple[str, ...]    # "owner/name" keys to check out besides compiled.checkout
+
+
+def launch(compiled, name: str, settings: dict) -> Launch:
+    """What firing automation `name` of the applied factory starts.
+
+    Raises KeyError(name) when the factory has no such automation, ValueError when its body is empty."""
+    try:
+        from . import support
+    except ImportError:
+        import support
+    e, data, body = compiled.resolved.automations[name]
+    request = (body or "").strip()
+    if not request:
+        raise ValueError(f"Automation '{name}' has no body, so there is no request to start a run with.")
+    if "stage" in data:
+        return Launch(request, None, data["stage"], None, None, ())
+    foreman = next(n for n, w in compiled.resolved.workers.items() if w.role == "foreman")
+    target = data.get("worker") if isinstance(data.get("worker"), str) else foreman
+    model = None
+    if "model" in data or "harness" in data:
+        wanted = support.model_for(support.model_id(e), settings)
+        model = wanted if wanted != compiled.models.get(target) else None
+    extra: list[str] = []
+    for r in e.required_repos if e is not None else []:
+        key = f"{r.get('owner')}/{r.get('name')}"
+        if key in compiled.repos and key not in compiled.checkout and key not in extra:
+            extra.append(key)
+    return Launch(request, target if target != foreman else None, None, model,
+                  target if model is not None else None, tuple(extra))
 
 
 def hermes_schedule(cron: str) -> str | None:

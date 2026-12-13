@@ -27,14 +27,14 @@ class StoreTests(unittest.TestCase):
         Store(self.path)
         store = Store(self.path)
         with store.tx() as c:
-            self.assertEqual(one(c, "PRAGMA user_version")[0], 2)
+            self.assertEqual(one(c, "PRAGMA user_version")[0], 3)
             names = {r["name"] for r in rows(c, "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(TABLES <= names)
 
-    def test_scores_table_exists_at_version_2(self):
+    def test_scores_table_exists_at_version_3(self):
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 3)
             c.execute("SELECT state, tried_at FROM scores").fetchall()
 
     def test_version_1_store_is_upgraded_and_keeps_its_runs(self):
@@ -49,9 +49,30 @@ class StoreTests(unittest.TestCase):
         raw.close()
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(one(c, "SELECT id FROM runs")["id"], "r1")
             c.execute("SELECT id FROM scores").fetchall()
+
+    def test_version_2_store_gains_the_automation_columns(self):
+        self.path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(self.path)
+        for statement in (store_mod.SCHEMA + store_mod.SCHEMA_2).split(";"):
+            if statement.strip():
+                raw.execute(statement)
+        raw.execute("INSERT INTO runs (id, request) VALUES ('r1', 'do it')")
+        raw.execute("INSERT INTO scores (run_id, scorer, subject_kind, subject_id, score) "
+                    "VALUES ('r1', 'S', 'run', 'r1', 0.5)")
+        raw.execute("PRAGMA user_version = 2")
+        raw.commit()
+        raw.close()
+        store = Store(self.path)
+        with store.read() as c:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 3)
+            run = one(c, "SELECT * FROM runs")
+            self.assertEqual((run["id"], run["request"], run["automation"], run["overrides"]),
+                             ("r1", "do it", None, None))
+            score = one(c, "SELECT * FROM scores")
+            self.assertEqual((score["run_id"], score["scorer"], score["score"]), ("r1", "S", 0.5))
 
     def test_one_score_row_per_scorer_and_subject(self):
         store = Store(self.path)

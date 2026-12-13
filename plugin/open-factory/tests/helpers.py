@@ -303,3 +303,49 @@ class ScoredRun(TmpDirMixin):
         self.rt.materialize(self.run_id)
         self.rt.advance("t2", SCORED_WRITER, to="end", outputs="done")
         self.complete("t2")
+
+
+# A factory whose automations start runs: foreman `lead`, worker `auditor`, a two-stage blueprint, and one
+# automation per kind of target (the foreman, another worker, a stage), for the automation and fire tests.
+FIRE_SETTINGS = {"model_map": {"default": "local-model", "big": "other-model"}}
+FIRE_FACTORY = """\
+schemaVersion: "0.1"
+name: demo
+repositories:
+  - owner: acme
+    name: api
+  - owner: acme
+    name: docs
+    deferred: true
+workerDefaults:
+  model: m1
+blueprint:
+  worker: lead
+  start: {to: plan}
+  stages:
+    plan: {worker: lead, prompt: plan the work, to: review}
+    review: {worker: auditor, prompt: review the work, to: end}
+"""
+FIRE_TRIGGER = "triggers:\n  - {provider: schedule, event: cron_fired, schedule: {cron: '0 9 * * 1'}}\n"
+
+
+def fire_automation(head: str, body: str) -> str:
+    return f"---\n{head}{FIRE_TRIGGER}---\n{body}"
+
+
+def fire_files(extra: dict[str, str] | None = None) -> dict[str, str]:
+    files = {
+        "factory.yaml": FIRE_FACTORY,
+        "workers/foreman/worker.md": None,
+        "workers/lead/worker.md": MINIMAL_FOREMAN,
+        "workers/auditor/worker.md": "---\nworkerRole: custom\n---\nYou audit.\n",
+        "automations/sweep/automation.md": fire_automation("", "\nRun the sweep.\n"),
+        "automations/audit/automation.md": fire_automation(
+            "worker: auditor\nmodel: big\nrequiredRepos:\n  - {owner: acme, name: docs}\n", "Audit the docs.\n"),
+        "automations/same-model/automation.md": fire_automation(
+            "worker: auditor\nmodel: anything-unmapped\n", "Check again.\n"),
+        "automations/tune/automation.md": fire_automation("model: big\n", "Tune it.\n"),
+        "automations/review-now/automation.md": fire_automation("stage: review\n", "Review the latest change.\n"),
+    }
+    files.update(extra or {})
+    return files

@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from . import compile as compiler, engine, paths, prompts, repos, scorers
+    from . import automations, compile as compiler, engine, paths, prompts, repos, scorers
     from .board import ACTOR as BOARD_ACTOR, Board, BoardError
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
     from .store import Store, event, insert, one, rows, update
     from .support import load_settings
 except ImportError:
+    import automations
     import compile as compiler
     import engine
     from board import ACTOR as BOARD_ACTOR, Board, BoardError
@@ -34,6 +35,7 @@ __all__ = ["GATE_BLOCK_GRACE", "MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", 
 
 MAX_REQUEUES = 2   # rule 9: a stage that ends without a legal advance is queued again at most this often
 ACTIVE_RUN = ("running", "waiting")
+OPEN_RUN = (*ACTIVE_RUN, "paused")   # a run an automation's next firing waits for
 NO_ANSWER = "(unblocked without an answer)"   # a gated task was unblocked with no comment from a person
 BLOCK_REASON_CHARS = 200
 FINISHED_RUN = ("done", "cancelled")
@@ -45,11 +47,13 @@ RETRY_NOTE = "This stage is being retried after the run was paused."
 
 
 class RunError(Exception):
-    """`code`: unknown_factory | unknown_run | unknown_stage | not_paused | no_open_gate | finished."""
+    """`code`: unknown_factory | unknown_run | unknown_stage | unknown_worker | not_paused | no_open_gate | finished
+    | unknown_automation | empty_automation | automation_active (with `run` and `status`: the open run in the way)."""
 
-    def __init__(self, code: str, message: str = ""):
+    def __init__(self, code: str, message: str = "", *, run: str | None = None, status: str | None = None):
         super().__init__(message or code)
         self.code = code
+        self.run, self.status = run, status
 
 
 def log_exception(context: str) -> None:
@@ -107,18 +111,29 @@ class Runtime:
                 return compiler.load_compiled(d["slug"])
         raise RunError("unknown_factory", f"No applied factory '{factory}'.")
 
-    def _worktrees(self, compiled, workdir: Path, run_id: str) -> None:
-        names = [key.split("/", 1)[1] for key in compiled.checkout]
-        for key in compiled.checkout:
+    def _worktrees(self, compiled, workdir: Path, run_id: str, extra_repos=()) -> None:
+        keys = [*compiled.checkout, *(k for k in extra_repos if k not in compiled.checkout)]
+        names = [key.split("/", 1)[1] for key in keys]
+        for key in keys:
             owner, name = key.split("/", 1)
             folder = f"{owner}-{name}" if names.count(name) > 1 else name
             repos.add_worktree(Path(compiled.repos[key]), workdir / folder, f"factory/{run_id}")
 
-    def start_run(self, factory: str, request: str, entry_stage: str | None = None) -> str:
+    def start_run(self, factory: str, request: str, entry_stage: str | None = None, *, worker: str | None = None,
+                  automation: str | None = None, model: str | None = None, model_worker: str | None = None,
+                  extra_repos=()) -> str:
+        """Start a run. `worker`: one task for that worker, with no stages. `model`: the model `model_worker`'s
+        tasks in this run use. `extra_repos`: "owner/name" keys checked out besides the factory's own."""
         compiled = self._compiled(factory)
         bp = compiled.blueprint
         step = None
-        if bp is not None:
+        if worker is not None:
+            if entry_stage is not None:
+                raise RunError("unknown_stage", f"A run for worker '{worker}' has no stages, so it cannot start "
+                                                f"at '{entry_stage}'.")
+            if worker not in compiled.resolved.workers:
+                raise RunError("unknown_worker", f"Factory '{compiled.name}' has no worker '{worker}'.")
+        elif bp is not None:
             try:
                 step = engine.initial(bp, entry_stage)
             except engine.IllegalMove as exc:
@@ -128,14 +143,16 @@ class Runtime:
         run_id = "r" + secrets.token_hex(4)
         workdir = paths.workspaces_root(self.settings) / "runs" / run_id
         workdir.mkdir(parents=True, exist_ok=True)
-        self._worktrees(compiled, workdir, run_id)
+        self._worktrees(compiled, workdir, run_id, extra_repos)
         now = self.now()
+        overrides = json.dumps({"worker": model_worker, "model": model}) if model is not None else None
         with self.store.tx() as c:
             fields = dict(run_id=run_id, state="pending", after_task=None, created_at=now)
             if step is not None:
                 insert(c, "runs", id=run_id, factory=compiled.slug, board=compiled.board, request=request,
                        status="running", entry_stage=entry_stage, workdir=str(workdir),
-                       frames=engine.to_json(step.frames), created_at=now, updated_at=now)
+                       frames=engine.to_json(step.frames), automation=automation, overrides=overrides,
+                       created_at=now, updated_at=now)
                 top = step.frames[-1]
                 aid = insert(c, "assignments", kind=step.kind, worker=step.worker, scope=top.scope,
                              stage=top.at, **fields)
@@ -144,14 +161,14 @@ class Runtime:
                     if stage.start is None:
                         insert(c, "visits", run_id=run_id, assignment_id=aid, scope=stage.scope, stage=name,
                                worker=stage.worker, state="active", started_at=now)
-                event(c, run_id, "run_started", factory=compiled.slug, entry_stage=entry_stage)
+                event(c, run_id, "run_started", factory=compiled.slug, entry_stage=entry_stage, automation=automation)
             else:
-                foreman = next(n for n, w in compiled.resolved.workers.items() if w.role == "foreman")
+                single = worker or next(n for n, w in compiled.resolved.workers.items() if w.role == "foreman")
                 insert(c, "runs", id=run_id, factory=compiled.slug, board=compiled.board, request=request,
                        status="running", entry_stage=None, workdir=str(workdir), frames="[]",
-                       created_at=now, updated_at=now)
-                insert(c, "assignments", kind="single", worker=foreman, scope="", stage="", final=1, **fields)
-                event(c, run_id, "run_started", factory=compiled.slug, entry_stage=None)
+                       automation=automation, overrides=overrides, created_at=now, updated_at=now)
+                insert(c, "assignments", kind="single", worker=single, scope="", stage="", final=1, **fields)
+                event(c, run_id, "run_started", factory=compiled.slug, entry_stage=None, automation=automation)
         self.last_board_error = None
         try:
             self.materialize(run_id)
@@ -159,6 +176,28 @@ class Runtime:
             log_exception(f"start of run {run_id}: board step failed")
             self.last_board_error = str(exc)
         return run_id
+
+    def fire(self, factory: str, automation: str) -> str:
+        """Start the run an automation asks for, unless a run it started is still open. Returns the run id."""
+        compiled = self._compiled(factory)
+        try:
+            launch = automations.launch(compiled, automation, self.settings)
+        except KeyError:
+            raise RunError("unknown_automation",
+                           f"Factory '{compiled.name}' has no automation '{automation}'.") from None
+        except ValueError as exc:
+            raise RunError("empty_automation", str(exc)) from None
+        with self.store.read() as c:
+            marks = ", ".join("?" * len(OPEN_RUN))
+            open_run = one(c, f"SELECT id, status FROM runs WHERE factory=? AND automation=? AND status IN ({marks}) "
+                              "ORDER BY created_at DESC, id DESC LIMIT 1", compiled.slug, automation, *OPEN_RUN)
+        if open_run is not None:
+            raise RunError("automation_active",
+                           f"Run {open_run['id']} of automation '{automation}' is still {open_run['status']}.",
+                           run=open_run["id"], status=open_run["status"])
+        return self.start_run(compiled.slug, launch.request, launch.entry_stage, worker=launch.worker,
+                              automation=automation, model=launch.model, model_worker=launch.model_worker,
+                              extra_repos=launch.extra_repos)
 
     def _history(self, c, run_id: str) -> list[dict]:
         history = []
@@ -186,6 +225,7 @@ class Runtime:
             return []
         compiled = self._compiled(run["factory"])
         bp = compiled.blueprint
+        overrides = json.loads(run["overrides"]) if run["overrides"] else {}
         created = []
         for a in pending:
             if a["after_task"] is not None:
@@ -204,7 +244,9 @@ class Runtime:
             title = task_title(run_id, a["kind"], a["stage"], run["request"], worker=a["worker"], prompt=a["note"])
             task_id = self.board.create_task(run["board"], title=title, body=body,
                                              assignee=compiled.profiles[a["worker"]], workdir=run["workdir"],
-                                             key=f"of:{run_id}:{a['id']}", parent=a["after_task"])
+                                             key=f"of:{run_id}:{a['id']}", parent=a["after_task"],
+                                             model=overrides.get("model") if a["worker"] == overrides.get("worker")
+                                             else None)
             with self.store.tx() as c:
                 changed = c.execute("UPDATE assignments SET task_id=?, state='active' WHERE id=? AND state='pending'",
                                     (task_id, a["id"])).rowcount
@@ -761,7 +803,8 @@ class Runtime:
             gate = one(c, "SELECT name FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1",
                        run["id"])
             waiting_on = f"a person: gate {gate['name'] if gate else ''}"
-        out = {"run": run["id"], "factory": run["factory"], "status": run["status"], "request": run["request"],
+        out = {"run": run["id"], "factory": run["factory"], "automation": run["automation"] or "",
+               "status": run["status"], "request": run["request"],
                "stage": stage, "waiting_on": waiting_on, "task": (newest["task_id"] if newest else None) or "",
                "pause_reason": run["pause_reason"], "created_at": run["created_at"], "visits": []}
         if visits:

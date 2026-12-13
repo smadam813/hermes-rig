@@ -3,7 +3,7 @@ import unittest
 
 import automations
 from board import BoardError
-from helpers import FakeBoard, TmpDirMixin, make_tree
+from helpers import FIRE_SETTINGS, FakeBoard, TmpDirMixin, apply_tree, fire_automation, fire_files, make_tree
 from loader import load_tree
 
 
@@ -127,6 +127,42 @@ class Automations(TmpDirMixin, unittest.TestCase):
         with self.assertRaisesRegex(BoardError, "Invalid cron expression"):
             automations.sync(jobs, factory_slug="demo", board=board, scripts_dir=scripts)
         self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.a"])
+
+
+class Launches(TmpDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.compiled, _, _, self.settings = apply_tree(self, make_tree(self.tmp, fire_files()), FIRE_SETTINGS)
+
+    def launch(self, name):
+        return automations.launch(self.compiled, name, self.settings)
+
+    def test_launch_for_the_foreman(self):
+        self.assertEqual(self.launch("sweep"), automations.Launch("Run the sweep.", None, None, None, None, ()))
+
+    def test_launch_for_another_worker_with_overrides(self):
+        self.assertEqual(self.launch("audit"), automations.Launch("Audit the docs.", "auditor", None, "other-model",
+                                                                  "auditor", ("acme/docs",)))
+
+    def test_launch_model_equal_to_the_profiles_is_not_an_override(self):
+        got = self.launch("same-model")
+        self.assertEqual((got.worker, got.model, got.model_worker), ("auditor", None, None))
+
+    def test_launch_foreman_model_override_keeps_the_normal_start(self):
+        got = self.launch("tune")
+        self.assertEqual((got.worker, got.entry_stage, got.model, got.model_worker), (None, None, "other-model", "lead"))
+
+    def test_launch_for_a_stage(self):
+        self.assertEqual(self.launch("review-now"),
+                         automations.Launch("Review the latest change.", None, "review", None, None, ()))
+
+    def test_launch_unknown_and_empty(self):
+        with self.assertRaises(KeyError):
+            self.launch("nope")
+        root = make_tree(self.tmp, fire_files({"automations/blank/automation.md": fire_automation("", "  \n")}))
+        compiled, _, _, settings = apply_tree(self, root, FIRE_SETTINGS, allow_unenforced=True)
+        with self.assertRaises(ValueError):
+            automations.launch(compiled, "blank", settings)
 
 
 if __name__ == "__main__":

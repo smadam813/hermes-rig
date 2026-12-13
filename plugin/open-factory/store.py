@@ -38,7 +38,12 @@ CREATE TABLE IF NOT EXISTS scores (
   UNIQUE (scorer, subject_kind, subject_id));
 """
 
-SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2)]   # (version, statements): each applied while user_version is below it
+SCHEMA_3 = """
+ALTER TABLE runs ADD COLUMN automation TEXT;
+ALTER TABLE runs ADD COLUMN overrides TEXT;
+"""
+
+SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3)]   # (version, statements): each applied while user_version is below it
 
 
 class Store:
