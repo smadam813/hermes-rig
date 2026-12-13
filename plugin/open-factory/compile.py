@@ -30,6 +30,7 @@ except ImportError:
 
 ACTIVE = ("running", "waiting", "paused")
 PLUGIN = "open-factory"
+MARKER = ".open-factory"    # in each profile folder: the slug of the factory that created it
 
 
 class ApplyRefused(Exception):
@@ -127,6 +128,13 @@ def _profile_config(root_text: str, model: str) -> str:
     return buf.getvalue()
 
 
+def _marker(profile_dir: Path) -> str | None:
+    try:
+        return (profile_dir / MARKER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
 def _safe_name(name: str) -> bool:
     return bool(name) and Path(name).name == name and name not in (".", "..")
 
@@ -161,9 +169,11 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
 
     previous = _read_compiled_json(slug) or {}
     owned = set((previous.get("profiles") or {}).values())
+    previous_profiles = set(owned)
     profiles_dir = paths.hermes_root() / "profiles"
     for worker in sorted(resolved.workers.values(), key=lambda w: w.name):
-        if (profiles_dir / worker.profile).exists() and worker.profile not in owned:
+        if (profiles_dir / worker.profile).exists() and worker.profile not in owned \
+                and _marker(profiles_dir / worker.profile) != slug:
             raise ApplyRefused("E_PROFILE_EXISTS", f"Hermes profile '{worker.profile}' already exists and was not "
                                                    "created by this factory; remove or rename it first.")
 
@@ -186,6 +196,7 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
         names[wname], models[wname] = w.profile, model
         pdir = profiles_dir / w.profile
         pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / MARKER).write_text(slug + "\n", encoding="utf-8")
         (pdir / "SOUL.md").write_text(w.prompt, encoding="utf-8")
         _write_private(pdir / "config.yaml", _profile_config(root_text, model))
         link = pdir / "plugins" / PLUGIN
@@ -207,8 +218,9 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
             shutil.copytree(tree_dir / rel, dest)
         skills[wname] = [n for n, _ in wanted]
 
-    for profile in sorted(owned - set(names.values())):
-        board.delete_profile(profile)
+    for profile in sorted(previous_profiles - set(names.values())):
+        if (profiles_dir / profile).exists():
+            board.delete_profile(profile)
 
     board_slug = f"of-{slug}"
     board.ensure_board(board_slug, resolved.name)

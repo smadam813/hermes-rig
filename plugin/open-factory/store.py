@@ -5,7 +5,10 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-import paths
+try:
+    from . import paths
+except ImportError:
+    import paths
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (

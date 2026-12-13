@@ -97,6 +97,46 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
             self.assertEqual((mine / "SOUL.md").read_text(), "mine")
             self.assertFalse((paths.factories_dir() / "demo" / "compiled.json").exists())
 
+    def test_failed_apply_can_be_retried(self):
+        from board import BoardError
+        from helpers import FakeBoard, make_hermes_root, plugin_env
+        root = _tree(self)
+        settings = {"model_map": {"default": "m"}, "workspaces_root": str(self.tmp / "w")}
+
+        class Broken(FakeBoard):
+            def ensure_board(self, slug, name):
+                raise BoardError("boom")
+
+        with plugin_env(self.tmp / "h", make_hermes_root(self.tmp)):
+            with self.assertRaises(BoardError):
+                compiler.apply(root, settings=settings, board=Broken(), store=Store())
+            self.assertFalse((paths.factories_dir() / "demo" / "compiled.json").exists())
+            v, compiled = compiler.apply(root, settings=settings, board=FakeBoard(), store=Store())
+            self.assertTrue(v.ok)
+            self.assertIsNotNone(compiled)
+
+    def test_profile_marked_for_another_factory_is_refused(self):
+        from helpers import FakeBoard, make_hermes_root, plugin_env
+        hermes = make_hermes_root(self.tmp)
+        mine = hermes / "profiles" / "of-demo-foreman"
+        mine.mkdir(parents=True)
+        (mine / ".open-factory").write_text("other\n")
+        with plugin_env(self.tmp / "h", hermes):
+            with self.assertRaises(compiler.ApplyRefused) as cm:
+                compiler.apply(_tree(self), settings={"model_map": {"default": "m"}, "workspaces_root": str(self.tmp / "w")},
+                               board=FakeBoard(), store=Store())
+        self.assertEqual(cm.exception.code, "E_PROFILE_EXISTS")
+
+    def test_stale_profile_removed_by_hand_is_not_deleted_again(self):
+        import shutil
+        root = _tree(self, {"workers/helper/worker.md": HELPER})
+        compiled, board, store, settings = apply_tree(self, root)
+        shutil.rmtree(root / "workers" / "helper")
+        shutil.rmtree(paths.hermes_root() / "profiles" / "of-demo-helper")
+        v, again = compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertTrue(v.ok)
+        self.assertNotIn(("delete_profile", "of-demo-helper"), board.calls)
+
     def test_missing_root_config_is_refused(self):
         from helpers import FakeBoard, plugin_env
         empty = self.tmp / "empty-root"
