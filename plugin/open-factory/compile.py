@@ -13,7 +13,7 @@ from ruamel.yaml import YAML
 try:
     from . import paths, repos
     from .blueprint import Blueprint, parse_blueprint
-    from .loader import load_tree
+    from .loader import FactoryTree, load_tree
     from .resolve import ResolvedFactory, resolve, slug as slugify
     from .store import Store, rows
     from .support import model_for, model_id
@@ -22,7 +22,7 @@ except ImportError:
     import paths
     import repos
     from blueprint import Blueprint, parse_blueprint
-    from loader import load_tree
+    from loader import FactoryTree, load_tree
     from resolve import ResolvedFactory, resolve, slug as slugify
     from store import Store, rows
     from support import model_for, model_id
@@ -57,6 +57,7 @@ class Compiled:
     tree_dir: Path
     blueprint: Blueprint | None = None
     resolved: ResolvedFactory | None = None
+    tree: FactoryTree | None = None   # set by apply and load_compiled; never written to compiled.json
 
 
 def _factory_dir(slug: str) -> Path:
@@ -279,8 +280,9 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
 
     compiled = Compiled(slug=slug, name=resolved.name, board=board_slug, source=str(path.resolve()),
                         applied_at=time.time(), profiles=names, models=models, repos=repo_paths,
-                        checkout=checkout, skills=skills, tree_dir=tree_dir, blueprint=v.blueprint, resolved=resolved)
-    data = {k: val for k, val in asdict(compiled).items() if k not in ("tree_dir", "blueprint", "resolved")}
+                        checkout=checkout, skills=skills, tree_dir=tree_dir, blueprint=v.blueprint, resolved=resolved,
+                        tree=tree)
+    data = {k: val for k, val in asdict(compiled).items() if k not in ("tree_dir", "blueprint", "resolved", "tree")}
     tmp = factory_dir / "compiled.json.tmp"
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, factory_dir / "compiled.json")
@@ -295,7 +297,8 @@ def load_compiled(slug: str, settings: dict | None = None) -> Compiled:
     tree, _ = load_tree(tree_dir)
     blueprint, _ = parse_blueprint(tree)
     resolved, _ = resolve(tree)
-    return Compiled(**data, tree_dir=tree_dir, blueprint=blueprint, resolved=resolved)
+    return Compiled(**data, tree_dir=tree_dir, blueprint=blueprint, resolved=resolved,
+                    tree=tree)
 
 
 def list_compiled() -> list[dict]:

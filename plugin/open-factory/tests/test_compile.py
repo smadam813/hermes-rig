@@ -195,6 +195,15 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
         self.assertNotIn("resolved", data)
         self.assertEqual([c["slug"] for c in compiler.list_compiled()], ["demo"])
 
+    def test_compiled_carries_the_tree_and_compiled_json_does_not(self):
+        scorer = "---\nname: S\nworkers: [foreman]\nlabels:\n  - {value: a, score: 1}\n  - {value: b, score: 0}\n" \
+                 "passingScore: 0.5\n---\nrubric\n"
+        compiled, *_ = apply_tree(self, make_tree(self.tmp, {"scorers/s/scorer.md": scorer}))
+        self.assertIn("s", compiled.tree.scorers)
+        self.assertIn("s", compiler.load_compiled("demo").tree.scorers)
+        data = json.loads((paths.factories_dir() / "demo" / "compiled.json").read_text())
+        self.assertNotIn("tree", data)
+
     def test_remove_deletes_profiles_board_and_folder(self):
         compiled, board, store, settings = apply_tree(self, _tree(self))
         compiler.remove("demo", board=board, store=store)

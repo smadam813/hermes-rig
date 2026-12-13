@@ -1,6 +1,7 @@
 """Runs: start, and queue the board tasks that do the work (store first, board second)."""
 import json
 import os
+import random
 import secrets
 import time
 import traceback
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from . import compile as compiler, engine, paths, prompts, repos
+    from . import compile as compiler, engine, paths, prompts, repos, scorers
     from .board import ACTOR as BOARD_ACTOR, Board, BoardError
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
@@ -22,6 +23,7 @@ except ImportError:
     import paths
     import prompts
     import repos
+    import scorers
     from prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from resolve import slug as slugify
     from store import Store, event, insert, one, rows, update
@@ -91,6 +93,7 @@ class Runtime:
     def __init__(self, store: Store, board, settings: dict, now: Callable[[], float] = time.time):
         self.store, self.board, self.settings, self.now = store, board, settings, now
         self.last_board_error: str | None = None   # set by start_run when the run is stored but its task is not
+        self.rng: Callable[[], float] = random.random   # decides sampling; tests replace it
 
     def _compiled(self, factory: str):
         """Find an applied factory by slug, then by name."""
@@ -653,10 +656,22 @@ class Runtime:
     def task_completed(self, task_id: str, summary: str | None = None) -> None:
         """The board says the task is done. Safe to call twice, and from any process."""
         self._settle_from_comments(task_id)   # a gated task finished: settle its gate, then requeue as active
+        found = self._record_completion(task_id, summary)
+        if found is None:
+            return
+        run_id, repeat = found
+        self.queue_scores(run_id)   # after the commit, before any board call; a repeat adds nothing
+        if not repeat:
+            self.materialize(run_id)
+
+    def _record_completion(self, task_id: str, summary: str | None) -> tuple[str, bool] | None:
+        """Store what the finished task means. Returns (run id, whether this was a repeat), None for an unknown task."""
         with self.store.tx() as c:
             a = one(c, "SELECT * FROM assignments WHERE task_id=?", task_id)
-            if a is None or a["state"] in ("finished", "abandoned"):
-                return
+            if a is None:
+                return None
+            if a["state"] in ("finished", "abandoned"):
+                return a["run_id"], True
             run = one(c, "SELECT * FROM runs WHERE id=?", a["run_id"])
             now = self.now()
             ends_run = False
@@ -680,7 +695,20 @@ class Runtime:
             if ends_run and run["status"] in (*ACTIVE_RUN, "paused"):   # the work is finished even when paused
                 update(c, "runs", run["id"], status="done", updated_at=now)
                 event(c, run["id"], "run_done", task=task_id, summary=summary)
-        self.materialize(a["run_id"])
+        return a["run_id"], False
+
+    def queue_scores(self, run_id: str, *, force: bool = False) -> int:
+        """Write the score rows that are due for the run. Never raises: a failure is logged and counts as 0."""
+        try:
+            with self.store.tx() as c:
+                run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
+                if run is None:
+                    return 0
+                compiled = self._compiled(run["factory"])
+                return scorers.enqueue(c, compiled, run_id, self.settings, now=self.now(), rng=self.rng, force=force)
+        except Exception:
+            log_exception(f"queue scores {run_id}")
+            return 0
 
     def task_blocked(self, task_id: str, reason: str | None = None) -> None:
         """The board says the task is blocked. A gate blocks its own task (`gated`); anything else pauses the run."""
@@ -760,6 +788,13 @@ class Runtime:
                 or one(c, "SELECT * FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1", run_id))
 
     def resume(self, run_id: str) -> None:
+        self._resume(run_id)
+        with self.store.read() as c:
+            done = one(c, "SELECT 1 AS x FROM runs WHERE id=? AND status='done'", run_id) is not None
+        if done:   # the final task had already handed off: the run ends here, so its scores are due
+            self.queue_scores(run_id)
+
+    def _resume(self, run_id: str) -> None:
         """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
 
         A task still blocked at an open gate the board blocked it for goes back to waiting for its answer. A gate
