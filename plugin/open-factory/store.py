@@ -1,0 +1,84 @@
+"""SQLite run store shared by every process that touches runs: connection, schema, transactions."""
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import paths
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY, factory TEXT, board TEXT, request TEXT, status TEXT, entry_stage TEXT,
+  workdir TEXT, frames TEXT, pause_reason TEXT, created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, kind TEXT, worker TEXT, scope TEXT, stage TEXT,
+  attempt INTEGER DEFAULT 1, state TEXT, task_id TEXT UNIQUE, after_task TEXT, note TEXT,
+  final INTEGER DEFAULT 0, created_at REAL);
+CREATE TABLE IF NOT EXISTS visits (
+  id INTEGER PRIMARY KEY, run_id TEXT, assignment_id INTEGER, scope TEXT, stage TEXT, worker TEXT,
+  state TEXT, outputs TEXT, draft_outputs TEXT, draft_to TEXT, draft_reason TEXT, chosen_to TEXT,
+  reason TEXT, started_at REAL, ended_at REAL);
+CREATE TABLE IF NOT EXISTS gates (
+  id INTEGER PRIMARY KEY, run_id TEXT, visit_id INTEGER, name TEXT, state TEXT, holds INTEGER,
+  holds_reason TEXT, question TEXT, answer TEXT, opened_at REAL, answered_at REAL);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, run_id TEXT, at REAL, kind TEXT, detail TEXT);
+"""
+
+
+class Store:
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else paths.db_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.tx() as c:
+            if c.execute("PRAGMA user_version").fetchone()[0] < 1:
+                for statement in SCHEMA.split(";"):
+                    if statement.strip():
+                        c.execute(statement)
+                c.execute("PRAGMA user_version = 1")
+
+    def _connect(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA busy_timeout=30000")
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA foreign_keys=ON")
+        return c
+
+    @contextmanager
+    def tx(self):
+        c = self._connect()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                yield c
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            c.execute("COMMIT")
+        finally:
+            c.close()
+
+
+def insert(c, table: str, **fields) -> int:
+    marks = ", ".join("?" * len(fields))
+    cur = c.execute(f"INSERT INTO {table} ({', '.join(fields)}) VALUES ({marks})", list(fields.values()))
+    return cur.lastrowid
+
+
+def update(c, table: str, row_id, **fields) -> None:
+    sets = ", ".join(f"{k}=?" for k in fields)
+    c.execute(f"UPDATE {table} SET {sets} WHERE id=?", [*fields.values(), row_id])
+
+
+def one(c, sql: str, *params):
+    return c.execute(sql, params).fetchone()
+
+
+def rows(c, sql: str, *params) -> list:
+    return c.execute(sql, params).fetchall()
+
+
+def event(c, run_id: str, kind: str, **detail) -> None:
+    insert(c, "events", run_id=run_id, at=time.time(), kind=kind, detail=json.dumps(detail))
