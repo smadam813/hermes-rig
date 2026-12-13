@@ -40,7 +40,7 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         board.crons["hand"] = {"name": "of-demo.nightly.main", "schedule": "0 2 * * *", "script": "x.sh"}
         compiler.apply(_tree(self, _nightly("weekly")), settings=settings, board=board, store=store)
         self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.weekly.main"])
-        scripts = sorted(p.name for p in (paths.scripts_dir()).glob("of-demo.*.sh"))
+        scripts = sorted(p.name for p in paths.scripts_dir().glob("of-demo.*.sh"))
         self.assertEqual(scripts, ["of-demo.weekly.sh"])
 
     def test_reapply_with_the_automation_disabled_or_removed_leaves_nothing(self):
@@ -69,7 +69,7 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         compiled, board, store, settings = apply_tree(self, _tree(self, _nightly()))
         compiler.remove("demo", board=board, store=store)
         self.assertEqual([j for j in board.crons.values() if j["name"].startswith("of-demo.")], [])
-        self.assertEqual(list((paths.scripts_dir()).glob("of-demo.*.sh")), [])
+        self.assertEqual(list(paths.scripts_dir().glob("of-demo.*.sh")), [])
 
     def test_old_compiled_json_without_schedules_loads(self):
         apply_tree(self, _tree(self, _nightly()))

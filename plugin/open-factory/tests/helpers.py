@@ -142,7 +142,7 @@ class FakeBoard:
         self.boards: set[str] = set()
         self.exports: dict[str, dict] = {}
         self.crons: dict[str, dict] = {}            # job id -> {"name", "schedule", "script"}
-        self.cron_fail: dict[str, str] = {}         # schedule -> message: cron_create raises BoardError(message)
+        self.cron_fail: dict[str, str] = {}         # schedule -> message: cron_create raises BoardError naming the job and carrying message
         self._next = 1
         self._next_cron = 1
 
