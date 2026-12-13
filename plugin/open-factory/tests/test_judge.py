@@ -183,6 +183,22 @@ class Complete(unittest.TestCase):
             with self.assertRaises(judge.JudgeError):
                 judge.complete(base, "none", "m", [], timeout)
 
+    def test_garbage_and_truncated_replies_are_judge_errors(self):
+        def garbage(h):
+            h.wfile.write(b"not http at all\r\n\r\n")
+            h.close_connection = True
+
+        def truncated(h):
+            h.send_response(200)
+            h.send_header("Content-Length", "1000")
+            h.end_headers()
+            h.wfile.write(b'{"choices"')
+            h.close_connection = True
+        for respond in (garbage, truncated):
+            base, _ = self.serve(respond)
+            with self.assertRaises(judge.JudgeError):
+                judge.complete(base, "none", "m", [], 5)
+
     def test_nothing_listening_is_a_judge_error(self):
         server = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         port = server.server_port

@@ -1,4 +1,5 @@
 """One judge call: session export to transcript text, the prompt, the HTTP request, reading the reply."""
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -127,7 +128,7 @@ def complete(base_url: str, api_key: str, model: str, messages: list[dict], time
         content = payload["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as exc:
         raise JudgeError(f"The model server answered HTTP {exc.code}.") from exc
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
         # OSError covers timeouts and connection errors; urllib's URLError is one; ValueError covers bad JSON and bad URLs
         raise JudgeError(f"The model server call failed: {type(exc).__name__}: {exc}"[:300]) from exc
     if not isinstance(content, str) or not content.strip():
