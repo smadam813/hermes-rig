@@ -87,3 +87,11 @@ plugins:
 kanban:
   max_in_progress: 2             # start low: each worker is its own process
   dispatch_interval_seconds: 10  # default 60 makes hand-offs feel slow
+
+# Hermes records which bundled plugins it has already set up and appends this
+# key on first start; keeping it here leaves the copied config unchanged.
+_default_plugins_installed:
+  - google
+  - hermes-mobile-app-connector
+  - qqbot
+  - weixin
