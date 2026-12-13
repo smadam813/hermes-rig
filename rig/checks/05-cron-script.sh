@@ -16,4 +16,4 @@ for id in $(h hermes cron list --all 2>/dev/null | awk '/^  [0-9a-f]+ \[/{id=$1}
   h hermes cron remove "$id" 2>&1 | tail -1
 done
 h rm -f /opt/data/scripts/of-check.sh $OUT
-case "$got" in "open-factory 0.3.0"*) echo "RESULT: yes" ;; "") echo "RESULT: no" ;; *) echo "RESULT: partial" ;; esac
+case "$got" in "open-factory 0.4.0"*) echo "RESULT: yes" ;; "") echo "RESULT: no" ;; *) echo "RESULT: partial" ;; esac

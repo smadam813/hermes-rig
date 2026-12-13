@@ -1,11 +1,13 @@
 import contextlib
 import io
 import json
+import re
+import shlex
 import unittest
 
 import cli
-from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
-                     scored_files)
+from helpers import (FIRE_SETTINGS, SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
+                     fire_automation, fire_files, scored_files)
 
 
 class VersionCommand(unittest.TestCase):
@@ -14,7 +16,7 @@ class VersionCommand(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = cli.main(["version"])
         self.assertEqual(code, 0)
-        self.assertEqual(out.getvalue().strip(), "open-factory 0.3.0")
+        self.assertEqual(out.getvalue().strip(), "open-factory 0.4.0")
 
     def test_unknown_subcommand_exits_2(self):
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
@@ -108,6 +110,101 @@ class RunCommand(TmpDirMixin, unittest.TestCase):
         code, _, err = run_cli(["run", "demo", "  "], board=FakeBoard())
         self.assertEqual(code, 2)
         self.assertIn("usage", err)
+
+
+class AutomationRun(TmpDirMixin, unittest.TestCase):
+    SPACED = "GitHub PR labeled"
+    SETTINGS = "model_map:\n  default: local-model\n  big: other-model\n"
+
+    def applied(self):
+        home, board = self.tmp / "home", FakeBoard()
+        root = make_tree(self.tmp, fire_files(
+            {f"automations/{self.SPACED}/automation.md": fire_automation("", "Label the PR.\n")}))
+        code, _, err = self.cli(["apply", str(root)], home, board)[0:3]
+        self.assertEqual(code, 0, err)
+        return home, board
+
+    def cli(self, argv, home, board):
+        return run_cli(argv, settings_text=self.SETTINGS, home=home, board=board)
+
+    def run_count(self, home):
+        import store as store_mod
+        with plugin_env(home, home / "hermes-root"):
+            with store_mod.Store().read() as c:
+                return c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    def test_run_automation_starts_a_run(self):
+        home, board = self.applied()
+        code, out, err = self.cli(["run", "demo", "--automation", "sweep"], home, board)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out.strip(), r"^Started run r[0-9a-f]{8} on board of-\S+ \(automation 'sweep'\)\.$")
+
+    def test_run_automation_json(self):
+        home, board = self.applied()
+        code, out, err = self.cli(["run", "demo", "--automation", "sweep", "--json"], home, board)
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["automation"], "sweep")
+        for key in ("run", "board", "tasks"):
+            self.assertIn(key, data)
+
+    def test_run_automation_is_skipped_while_one_is_open(self):
+        home, board = self.applied()
+        first = json.loads(self.cli(["run", "demo", "--automation", "sweep", "--json"], home, board)[1])["run"]
+        code, out, err = self.cli(["run", "demo", "--automation", "sweep"], home, board)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"Skipped: run {first} started by automation 'sweep' is still running.\n")
+        code, out, _ = self.cli(["run", "demo", "--automation", "sweep", "--json"], home, board)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"run": None, "skipped": first, "status": "running"})
+        self.assertEqual(self.run_count(home), 1)
+
+    def test_run_automation_with_spaces_in_its_name(self):
+        home, board = self.applied()
+        code, out, err = self.cli(["run", "demo", "--automation", self.SPACED], home, board)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"(automation '{self.SPACED}')", out)
+
+    def test_the_job_script_starts_a_run(self):
+        home, board = self.applied()
+        scripts = sorted((home / "hermes-root" / "scripts").glob("of-demo.github-pr-labeled*.sh"))
+        self.assertEqual(len(scripts), 1)
+        last = scripts[0].read_text(encoding="utf-8").strip().splitlines()[-1]
+        words = shlex.split(last)
+        self.assertEqual(words[:3], ["exec", "hermes", "factory"])
+        code, out, err = self.cli(words[3:], home, board)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("Started run"), out)
+
+    def test_run_automation_usage_errors(self):
+        home, board = self.applied()
+        usage = ('usage: hermes factory run <factory> "<request>" [--stage S], '
+                 'or: hermes factory run <factory> --automation <name>')
+        for argv in (["run", "demo", "do it", "--automation", "sweep"],
+                     ["run", "demo", "--automation", "sweep", "--stage", "review"],
+                     ["run", "demo"]):
+            code, out, err = self.cli(argv, home, board)
+            self.assertEqual((code, out), (2, ""), argv)
+            self.assertIn("usage", err, argv)
+        code, _, err = self.cli(["run", "demo", "do it", "--automation", "sweep"], home, board)
+        self.assertIn(usage, err)
+        code, out, err = self.cli(["run", "demo", "--automation", "nope"], home, board)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("'nope'", err)
+        self.assertEqual(self.run_count(home), 0)
+
+    def test_status_shows_the_automation(self):
+        home, board = self.applied()
+        fired = json.loads(self.cli(["run", "demo", "--automation", "sweep", "--json"], home, board)[1])["run"]
+        by_hand = json.loads(self.cli(["run", "demo", "build it", "--stage", "review", "--json"], home, board)[1])["run"]
+        _, out, _ = self.cli(["status", fired], home, board)
+        lines = out.splitlines()
+        self.assertTrue(lines[1].startswith("Request: "), out)
+        self.assertEqual(lines[2], "Automation: sweep")
+        _, out, _ = self.cli(["status", by_hand], home, board)
+        self.assertNotIn("Automation:", out)
+        _, out, _ = self.cli(["status", fired, "--json"], home, board)
+        self.assertEqual(json.loads(out)["automation"], "sweep")
 
 
 class AnswerCommand(TmpDirMixin, unittest.TestCase):

@@ -35,7 +35,7 @@ except ImportError:
     from validate import factory_label, validate_path
 
 NAME = "open-factory"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 GROUPS = (("error", "Refused"), ("warning", "Not enforced"), ("info", "Honoured"))
 
@@ -61,10 +61,14 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     sub.add_parser("list", help="List applied factories").add_argument("--json", action="store_true",
                                                                        help="Print the factories as JSON")
     run = sub.add_parser("run", help="Start a run: queue a request for a factory",
-                         description="Start a run of an applied factory. Exit 0: started; 2: unknown factory or stage, "
-                                     "or no request.")
+                         description="Start a run of an applied factory, from a request or from one of its automations "
+                                     "(--automation NAME, which is what a cron job runs). A firing skipped because "
+                                     "the automation's last run is still open also exits 0. "
+                                     "Exit 0: started or skipped; 1: failed; 2: unknown factory, stage or "
+                                     "automation, or no request.")
     run.add_argument("factory", help="Factory slug or name")
-    run.add_argument("request", help="What the factory should do")
+    run.add_argument("request", nargs="?", help="What the factory should do")
+    run.add_argument("--automation", help="Start the run this automation asks for instead of giving a request")
     run.add_argument("--stage", help="Start at this stage instead of the blueprint's start")
     run.add_argument("--json", action="store_true", help="Print the run as JSON")
     ans = sub.add_parser("answer", help="Answer a run's open gate",
@@ -203,7 +207,13 @@ def _remove(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    if not args.request.strip():
+    automation = args.automation
+    if automation is not None:
+        if args.request is not None or args.stage is not None:
+            print('usage: hermes factory run <factory> "<request>" [--stage S], '
+                  'or: hermes factory run <factory> --automation <name>', file=sys.stderr)
+            return 2
+    elif args.request is None or not args.request.strip():
         print("usage: hermes factory run <factory> \"<request>\" (the request must not be empty)", file=sys.stderr)
         return 2
     try:
@@ -214,8 +224,17 @@ def _run(args: argparse.Namespace) -> int:
     store, board = Store(), BOARD_FACTORY()
     runtime = Runtime(store, board, settings)
     try:
-        run_id = runtime.start_run(args.factory, args.request, args.stage)
+        if automation is not None:
+            run_id = runtime.fire(args.factory, automation)
+        else:
+            run_id = runtime.start_run(args.factory, args.request, args.stage)
     except RunError as exc:
+        if exc.code == "automation_active":
+            if args.json:
+                print(json.dumps({"run": None, "skipped": exc.run, "status": exc.status}))
+            else:
+                print(f"Skipped: run {exc.run} started by automation '{automation}' is still {exc.status}.")
+            return 0
         print(str(exc), file=sys.stderr)
         return 2
     except (BoardError, RepoError) as exc:
@@ -226,9 +245,13 @@ def _run(args: argparse.Namespace) -> int:
         tasks = [r["task_id"] for r in rows(c, "SELECT task_id FROM assignments WHERE run_id=? AND task_id IS NOT NULL "
                                                "ORDER BY id", run_id)]
     if args.json:
-        print(json.dumps({"run": run_id, "board": run["board"], "tasks": tasks}))
+        data = {"run": run_id, "board": run["board"], "tasks": tasks}
+        if automation is not None:
+            data["automation"] = automation
+        print(json.dumps(data))
     else:
-        print(f"Started run {run_id} on board {run['board']}.")
+        label = f" (automation '{automation}')" if automation is not None else ""
+        print(f"Started run {run_id} on board {run['board']}{label}.")
         if runtime.last_board_error is not None:
             print(f"Its first task will be queued by reconcile (board error: {runtime.last_board_error}).")
     return 0
@@ -279,7 +302,10 @@ def _first_line(text: str | None) -> str:
 
 def _run_text(d: dict) -> str:
     status = f"{d['status']} ({d['pause_reason']})" if d["status"] == "paused" and d["pause_reason"] else d["status"]
-    lines = [f"Run {d['run']} ({d['factory']})", f"Request: {d['request']}", f"Status: {status}"]
+    lines = [f"Run {d['run']} ({d['factory']})", f"Request: {d['request']}"]
+    if d.get("automation"):
+        lines.append(f"Automation: {d['automation']}")
+    lines.append(f"Status: {status}")
     if d["stage"]:
         lines.append(f"Stage: {d['stage']}")
     if d["waiting_on"]:
