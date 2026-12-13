@@ -10,7 +10,7 @@ fails=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1${2:+ ($2)}"; fails=$((fails + 1)); }
 
-inside() { docker compose exec -T hermes "$@"; }
+inside() { docker compose exec -T -u hermes hermes "$@"; }
 
 # HTTP status from inside the hermes container; "000" means no connection.
 code_inside() {

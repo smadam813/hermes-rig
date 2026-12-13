@@ -59,6 +59,13 @@ docker compose --profile tests run --rm tests
 Open <http://localhost:9121> on this Mac and sign in with the values from `.env`. The port
 is published on `127.0.0.1` only. Port 9120 on the Mac belongs to another project.
 
+The Webapp's Kanban page (the task board factories run on) is off by default and the switch
+is stored in your browser, not in Hermes's config: turn it on once per browser under
+Capabilities > Plugins > Kanban.
+
+The behaviour checks behind these notes are in `rig/checks/` and their results in
+`docs/rig-findings.md`.
+
 ## What the container can and cannot reach
 
 - **Can:** the model server on the Mac (port 8000 only) and the public internet.
