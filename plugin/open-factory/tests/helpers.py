@@ -1,4 +1,5 @@
 """Shared test helpers: small factory trees on disk and the example factories."""
+import contextlib
 import os
 import tempfile
 from pathlib import Path
@@ -51,29 +52,83 @@ class TmpDirMixin:
         self._tmp.cleanup()
 
 
-def run_cli(argv: list[str], settings_text: str = "model_map:\n  default: local-model\n") -> tuple[int, str, str]:
-    """Run `hermes factory <argv>` without Hermes; settings come from a temporary OPEN_FACTORY_HOME."""
-    import contextlib
+@contextlib.contextmanager
+def plugin_env(home: Path, hermes_root: Path):
+    """Point OPEN_FACTORY_HOME and OPEN_FACTORY_HERMES_ROOT at the given folders; restore on exit."""
+    saved = {k: os.environ.get(k) for k in ("OPEN_FACTORY_HOME", "OPEN_FACTORY_HERMES_ROOT")}
+    os.environ["OPEN_FACTORY_HOME"], os.environ["OPEN_FACTORY_HERMES_ROOT"] = str(home), str(hermes_root)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def make_hermes_root(base: Path) -> Path:
+    """A Hermes root with a small config.yaml, as `apply` expects to find it."""
+    root = Path(tempfile.mkdtemp(dir=base))
+    (root / "config.yaml").write_text(
+        "model:\n  default: root-model\ncompression:\n  threshold: 0.4\nplugins:\n  enabled: []\n"
+        "kanban:\n  dispatch_profiles: [other]\n", encoding="utf-8")
+    return root
+
+
+def apply_tree(test, root: Path, settings: dict | None = None, allow_unenforced: bool = False):
+    """Apply the factory at `root` into fresh folders under test.tmp. Returns (compiled, board, store, settings)."""
+    import compile as compiler
+    import store as store_mod
+
+    base = Path(tempfile.mkdtemp(dir=test.tmp))
+    home, hermes_root = base / "home", make_hermes_root(base)
+    env = plugin_env(home, hermes_root)
+    env.__enter__()
+    test.addCleanup(env.__exit__, None, None, None)
+    used = dict(settings or {})
+    used.setdefault("model_map", {"default": "local-model"})
+    used.setdefault("workspaces_root", str(base / "workspaces"))
+    board, store = FakeBoard(), store_mod.Store()
+    validation, compiled = compiler.apply(root, settings=used, board=board, store=store,
+                                          allow_unenforced=allow_unenforced)
+    test.assertTrue(validation.ok, [f.message for f in validation.findings if f.severity == "error"])
+    return compiled, board, store, used
+
+
+def run_cli(argv: list[str], settings_text: str = "model_map:\n  default: local-model\n",
+            home: Path | None = None, board=None) -> tuple[int, str, str]:
+    """Run `hermes factory <argv>` without Hermes.
+
+    Settings, the Hermes root and the workspaces live under `home` (a fresh temporary folder unless given,
+    so several calls can share one). `board` replaces the real Board.
+    """
     import io
 
     import cli
 
     out, err = io.StringIO(), io.StringIO()
-    with tempfile.TemporaryDirectory() as home:
-        Path(home, "settings.yaml").write_text(settings_text, encoding="utf-8")
-        old = os.environ.get("OPEN_FACTORY_HOME")
-        os.environ["OPEN_FACTORY_HOME"] = home
+    with tempfile.TemporaryDirectory() as fresh:
+        home = Path(home) if home is not None else Path(fresh)
+        home.mkdir(parents=True, exist_ok=True)
+        hermes_root = home / "hermes-root"
+        if not hermes_root.exists():
+            hermes_root.mkdir()
+            (hermes_root / "config.yaml").write_text("model:\n  default: root-model\n", encoding="utf-8")
+        if "workspaces_root" not in settings_text:
+            settings_text += f"workspaces_root: {home / 'workspaces'}\n"
+        (home / "settings.yaml").write_text(settings_text, encoding="utf-8")
+        old_factory = cli.BOARD_FACTORY
+        if board is not None:
+            cli.BOARD_FACTORY = lambda: board
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with plugin_env(home, hermes_root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     code = cli.main(argv)
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else 1
         finally:
-            if old is None:
-                os.environ.pop("OPEN_FACTORY_HOME", None)
-            else:
-                os.environ["OPEN_FACTORY_HOME"] = old
+            cli.BOARD_FACTORY = old_factory
     return code, out.getvalue(), err.getvalue()
 
 

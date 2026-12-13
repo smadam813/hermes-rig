@@ -1,4 +1,5 @@
 """Sort a factory into what this runtime honours, accepts without enforcing, or refuses."""
+from collections.abc import Mapping
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -29,7 +30,7 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def _model_id(e) -> str | None:
+def model_id(e) -> str | None:
     if e is None:
         return None
     if e.model:
@@ -43,16 +44,24 @@ def _is_schedule(trigger) -> bool:
     return isinstance(trigger, dict) and trigger.get("provider") == "schedule"
 
 
+def model_for(model: str | None, settings: dict) -> str | None:
+    """The model this runtime uses for `model`: model_map[model], else model_map["default"], else None."""
+    mm = settings.get("model_map") if isinstance(settings, dict) else None
+    mm = mm if isinstance(mm, dict) else {}
+    target = mm.get(model) if model is not None else None
+    if not isinstance(target, str) or not target:
+        target = mm.get("default")
+    return target if isinstance(target, str) and target else None
+
+
 class _Report:
     def __init__(self, settings: dict):
-        mm = settings.get("model_map") if isinstance(settings, dict) else None
-        self.model_map = mm if isinstance(mm, dict) else {}
+        self.settings = settings
         self.out: list[Finding] = []
 
     def model(self, label: str, path: str, model: str | None) -> None:
-        target = self.model_map.get(model) if model is not None else None
-        target = target if isinstance(target, str) else self.model_map.get("default")
-        if not isinstance(target, str) or not target:
+        target = model_for(model, self.settings)
+        if target is None:
             shown = f"model '{model}'" if model else "no model"
             self.out.append(error("E_MODEL_UNMAPPED", path,
                                   f"{label} uses {shown}, which model_map does not map and there is no model_map.default."))
@@ -64,7 +73,8 @@ class _Report:
         self.out.append(warning("W_NOT_ENFORCED", path, message))
 
 
-def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: bool) -> list[Finding]:
+def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: bool,
+             environ: Mapping[str, str] | None = None) -> list[Finding]:
     r = _Report(settings)
     factory = tree.factory.data if tree.factory is not None else {}
     F = "factory.yaml"
@@ -86,12 +96,12 @@ def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: boo
     # --- models and harnesses ---
     if resolved is not None:
         for name, w in sorted(resolved.workers.items()):
-            r.model(f"Worker '{name}'", tree.workers[name].path, _model_id(w.exec))
+            r.model(f"Worker '{name}'", tree.workers[name].path, model_id(w.exec))
         for name, (e, front, _) in sorted(resolved.automations.items()):
             if e is not None and ("model" in front or "harness" in front):
-                r.model(f"Automation '{name}'", tree.automations[name].path, _model_id(e))
+                r.model(f"Automation '{name}'", tree.automations[name].path, model_id(e))
         for name, e in sorted(resolved.scorer_exec.items()):
-            r.model(f"Scorer '{name}'", tree.scorers[name].path, _model_id(e))
+            r.model(f"Scorer '{name}'", tree.scorers[name].path, model_id(e))
     harness_docs = []
     if isinstance(factory.get("workerDefaults"), dict) and "harness" in factory["workerDefaults"]:
         harness_docs.append((F, "workerDefaults"))
@@ -112,8 +122,16 @@ def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: boo
     for kind, docs in (("Worker", tree.workers), ("Automation", tree.automations), ("Scorer", tree.scorers)):
         secret_docs += [(d.path, f"{kind} '{n}'", d.data.get("secrets")) for n, d in docs.items()]
     for path, label, secrets in secret_docs:
-        if isinstance(secrets, list) and secrets:
+        if not (isinstance(secrets, list) and secrets):
+            continue
+        if environ is None:
             r.not_enforced(path, f"{label} secrets {', '.join(map(str, secrets))} are not provided by this runtime.")
+        else:
+            missing = [str(n) for n in secrets if str(n) not in environ]
+            if missing:
+                word = "secret" if len(missing) == 1 else "secrets"
+                r.not_enforced(path, f"{label} {word} {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
+                                     "not set in this runtime's environment.")
     mcp_docs = [(F, "factory.yaml", factory.get("mcpServers"))]
     for key in ("workerDefaults", "scorerDefaults"):
         if isinstance(factory.get(key), dict):

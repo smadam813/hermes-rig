@@ -1,4 +1,5 @@
 """Run every check on a factory tree: loader, schema, cross-file rules, blueprint, inheritance, support."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +33,8 @@ class Validation:
         return not any(f.severity == "error" for f in self.findings)
 
 
-def validate_path(path: Path, *, settings: dict, allow_unenforced: bool = False) -> Validation:
+def validate_path(path: Path, *, settings: dict, allow_unenforced: bool = False,
+                  environ: Mapping[str, str] | None = None) -> Validation:
     """Validate the factory at `path`. Raises loader.NotAFactory unchanged."""
     tree, findings = load_tree(Path(path))
     schema_findings = validate_schemas(tree)
@@ -48,7 +50,8 @@ def validate_path(path: Path, *, settings: dict, allow_unenforced: bool = False)
     if not any(f.severity == "error" for f in schema_findings) and tree.factory is not None:
         resolved, resolve_findings = resolve(tree)
         findings += resolve_findings
-        findings += classify(tree, blueprint, resolved, settings=settings, allow_unenforced=allow_unenforced)
+        findings += classify(tree, blueprint, resolved, settings=settings, allow_unenforced=allow_unenforced,
+                             environ=environ)
     return Validation(tree, blueprint, resolved, findings)
 
 

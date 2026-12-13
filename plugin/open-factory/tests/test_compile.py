@@ -1,0 +1,195 @@
+import json
+import os
+import unittest
+from pathlib import Path
+
+import compile as compiler
+import paths
+from helpers import TmpDirMixin, apply_tree, example_dirs, make_tree
+from store import Store, insert
+
+HELPER = "---\nworkerRole: custom\n---\nYou help.\n"
+FOREMAN_BODY = "You are the foreman.\n"
+
+
+def _tree(test, files=None):
+    return make_tree(test.tmp, files)
+
+
+class ApplyTests(TmpDirMixin, unittest.TestCase):
+    def test_apply_writes_profile_files(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        profile = paths.hermes_root() / "profiles" / "of-demo-foreman"
+        self.assertEqual((profile / "SOUL.md").read_text(), FOREMAN_BODY)
+        from ruamel.yaml import YAML
+        cfg = YAML(typ="safe").load((profile / "config.yaml").read_text())
+        self.assertEqual(cfg["model"]["default"], "local-model")
+        self.assertEqual(cfg["compression"]["threshold"], 0.4)
+        self.assertIn("open-factory", cfg["plugins"]["enabled"])
+        self.assertNotIn("dispatch_profiles", cfg.get("kanban", {}))
+        self.assertEqual(oct((profile / "config.yaml").stat().st_mode & 0o777), "0o600")
+        link = profile / "plugins" / "open-factory"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(paths.hermes_root() / "plugins" / "open-factory"))
+        self.assertEqual(compiled.profiles, {"foreman": "of-demo-foreman"})
+        self.assertEqual(compiled.models, {"foreman": "local-model"})
+
+    def test_apply_creates_board_and_scratch_repo(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        self.assertIn(("ensure_board", "of-demo", "demo"), board.calls)
+        repo = Path(settings["workspaces_root"]) / "repos" / "acme" / "app"
+        self.assertTrue((repo / ".git").exists())
+        self.assertEqual(compiled.repos, {"acme/app": str(repo)})
+        self.assertEqual(compiled.checkout, ["acme/app"])
+
+    def test_repository_path_from_settings_wins(self):
+        mine = self.tmp / "mine"
+        compiled, *_ = apply_tree(self, _tree(self), settings={"repositories": {"acme/app": str(mine)}})
+        self.assertEqual(compiled.repos, {"acme/app": str(mine)})
+        self.assertTrue((mine / ".git").exists())
+
+    def test_invalid_factory_writes_nothing(self):
+        import compile as c
+        from helpers import FakeBoard, make_hermes_root, plugin_env
+        root = _tree(self, {"workers/foreman/worker.md": "---\nworkerRole: 5\n---\nx\n"})
+        home = self.tmp / "h"
+        with plugin_env(home, make_hermes_root(self.tmp)):
+            v, compiled = c.apply(root, settings={"model_map": {"default": "m"}}, board=FakeBoard(), store=Store())
+            self.assertFalse(v.ok)
+            self.assertIsNone(compiled)
+            self.assertFalse(paths.factories_dir().exists())
+            self.assertFalse((paths.hermes_root() / "profiles").exists())
+
+    def test_apply_twice_is_stable(self):
+        root = _tree(self)
+        compiled, board, store, settings = apply_tree(self, root)
+        v, again = compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertTrue(v.ok)
+        self.assertEqual(again.profiles, compiled.profiles)
+        from ruamel.yaml import YAML
+        cfg = YAML(typ="safe").load((paths.hermes_root() / "profiles" / "of-demo-foreman" / "config.yaml").read_text())
+        self.assertEqual(cfg["plugins"]["enabled"].count("open-factory"), 1)
+
+    def test_removed_worker_profile_is_deleted_on_reapply(self):
+        root = _tree(self, {"workers/helper/worker.md": HELPER})
+        compiled, board, store, settings = apply_tree(self, root)
+        self.assertEqual(set(compiled.profiles.values()), {"of-demo-foreman", "of-demo-helper"})
+        (root / "workers" / "helper" / "worker.md").unlink()
+        (root / "workers" / "helper").rmdir()
+        v, again = compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertTrue(v.ok)
+        self.assertIn(("delete_profile", "of-demo-helper"), board.calls)
+        self.assertEqual(again.profiles, {"foreman": "of-demo-foreman"})
+
+    def test_existing_foreign_profile_is_refused(self):
+        from helpers import FakeBoard, make_hermes_root, plugin_env
+        root = _tree(self)
+        hermes = make_hermes_root(self.tmp)
+        mine = hermes / "profiles" / "of-demo-foreman"
+        mine.mkdir(parents=True)
+        (mine / "SOUL.md").write_text("mine")
+        with plugin_env(self.tmp / "h", hermes):
+            with self.assertRaises(compiler.ApplyRefused) as cm:
+                compiler.apply(root, settings={"model_map": {"default": "m"}, "workspaces_root": str(self.tmp / "w")},
+                               board=FakeBoard(), store=Store())
+            self.assertEqual(cm.exception.code, "E_PROFILE_EXISTS")
+            self.assertIn("of-demo-foreman", str(cm.exception))
+            self.assertEqual((mine / "SOUL.md").read_text(), "mine")
+            self.assertFalse((paths.factories_dir() / "demo" / "compiled.json").exists())
+
+    def test_missing_root_config_is_refused(self):
+        from helpers import FakeBoard, plugin_env
+        empty = self.tmp / "empty-root"
+        empty.mkdir()
+        with plugin_env(self.tmp / "h", empty):
+            with self.assertRaises(compiler.ApplyRefused) as cm:
+                compiler.apply(_tree(self), settings={"model_map": {"default": "m"}}, board=FakeBoard(), store=Store())
+            self.assertEqual(cm.exception.code, "E_ROOT_CONFIG")
+
+    def test_skills_copied_worker_wins_and_stale_removed(self):
+        root = _tree(self, {"skills/fmt/SKILL.md": "shared\n", "workers/foreman/skills/fmt/SKILL.md": "worker\n"})
+        compiled, board, store, settings = apply_tree(self, root)
+        skills = paths.hermes_root() / "profiles" / "of-demo-foreman" / "skills"
+        self.assertEqual((skills / "fmt" / "SKILL.md").read_text(), "worker\n")
+        self.assertEqual(compiled.skills, {"foreman": ["fmt"]})
+        (skills / "mine").mkdir()
+        import shutil
+        shutil.rmtree(root / "skills")
+        shutil.rmtree(root / "workers" / "foreman" / "skills")
+        v, again = compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertTrue(v.ok)
+        self.assertFalse((skills / "fmt").exists())
+        self.assertTrue((skills / "mine").is_dir())
+
+    def test_active_run_blocks_reapply_unless_forced(self):
+        root = _tree(self)
+        compiled, board, store, settings = apply_tree(self, root)
+        with store.tx() as c:
+            insert(c, "runs", id="r1", factory="demo", status="running")
+        with self.assertRaises(compiler.ApplyRefused) as cm:
+            compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertEqual(cm.exception.code, "E_ACTIVE_RUNS")
+        v, again = compiler.apply(root, settings=settings, board=board, store=store, force=True)
+        self.assertTrue(v.ok)
+
+    def test_tree_copy_skips_dotfiles(self):
+        root = _tree(self, {".hidden": "x", "notes/.secret": "y", "notes/ok.md": "z"})
+        compiled, *_ = apply_tree(self, root)
+        self.assertTrue((compiled.tree_dir / "notes" / "ok.md").is_file())
+        self.assertFalse((compiled.tree_dir / ".hidden").exists())
+        self.assertFalse((compiled.tree_dir / "notes" / ".secret").exists())
+
+    def test_load_compiled_round_trip_and_unknown(self):
+        compiled, *_ = apply_tree(self, _tree(self))
+        loaded = compiler.load_compiled("demo")
+        self.assertIsNotNone(loaded.resolved)
+        self.assertEqual(loaded.profiles, compiled.profiles)
+        self.assertEqual(loaded.repos, compiled.repos)
+        self.assertEqual(loaded.tree_dir, compiled.tree_dir)
+        with self.assertRaises(KeyError):
+            compiler.load_compiled("nope")
+        data = json.loads((paths.factories_dir() / "demo" / "compiled.json").read_text())
+        self.assertNotIn("resolved", data)
+        self.assertEqual([c["slug"] for c in compiler.list_compiled()], ["demo"])
+
+    def test_remove_deletes_profiles_board_and_folder(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        compiler.remove("demo", board=board, store=store)
+        self.assertIn(("delete_profile", "of-demo-foreman"), board.calls)
+        self.assertIn(("remove_board", "of-demo"), board.calls)
+        self.assertFalse((paths.factories_dir() / "demo").exists())
+        with self.assertRaises(KeyError):
+            compiler.remove("demo", board=board, store=store)
+
+    def test_remove_refuses_active_runs(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        with store.tx() as c:
+            insert(c, "runs", id="r1", factory="demo", status="paused")
+        with self.assertRaises(compiler.ApplyRefused) as cm:
+            compiler.remove("demo", board=board, store=store)
+        self.assertEqual(cm.exception.code, "E_ACTIVE_RUNS")
+        compiler.remove("demo", board=board, store=store, force=True)
+
+    def test_every_example_applies(self):
+        for d in example_dirs():
+            with self.subTest(example=d.name):
+                apply_tree(self, d, allow_unenforced=True)
+
+    def test_secret_present_in_environment_is_not_warned_about(self):
+        from helpers import FakeBoard, make_hermes_root, plugin_env
+        root = _tree(self, {"factory.yaml": "schemaVersion: \"0.1\"\nname: demo\nsecrets: [A_TOKEN, B_TOKEN]\n"
+                                            "repositories:\n  - owner: acme\n    name: app\n"
+                                            "workerDefaults:\n  model: m1\n"})
+        with plugin_env(self.tmp / "h", make_hermes_root(self.tmp)):
+            v, compiled = compiler.apply(root, settings={"model_map": {"default": "m"}, "workspaces_root": str(self.tmp / "w")},
+                                         board=FakeBoard(), store=Store(), environ={"A_TOKEN": "x"})
+        self.assertTrue(v.ok, [f.message for f in v.findings if f.severity == 'error'])
+        msgs = [f.message for f in v.findings if f.code == "W_NOT_ENFORCED" and "secret" in f.message]
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("B_TOKEN", msgs[0])
+        self.assertNotIn("A_TOKEN", msgs[0])
+        self.assertIn("not set in this runtime's environment", msgs[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
