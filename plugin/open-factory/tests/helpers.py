@@ -2,6 +2,7 @@
 import contextlib
 import os
 import tempfile
+import textwrap
 from pathlib import Path
 
 MINIMAL_FACTORY = (
@@ -218,3 +219,63 @@ class FakeBoard:
 
     def human_comment(self, task_id: str, text: str, at: int) -> None:
         self._task(task_id)["comments"].append(("default", text, at))
+
+
+# A factory with three scorers (one per subject kind) and a two-stage blueprint, for the scorer tests.
+SCORED_FOREMAN = "of-demo-foreman"
+SCORED_WRITER = "of-demo-writer"
+SCORED_WORKER = "---\nworkerRole: custom\n---\nYou write.\n"
+SCORED_BLUEPRINT = """
+    worker: foreman
+    start: {to: draft}
+    stages:
+      draft: {worker: foreman, prompt: write a draft, outputs: a draft, to: polish}
+      polish: {worker: writer, prompt: polish it, to: end}
+"""
+
+
+def scorer(name, target, rate=None, extra=""):
+    sampling = f"samplingRate: {rate}\n" if rate is not None else ""
+    return (f"---\nname: {name}\n{target}\nlabels:\n  - {{value: good, score: 1, description: fine}}\n"
+            f"  - {{value: bad, score: 0, description: poor}}\npassingScore: 0.5\n{sampling}{extra}---\n"
+            f"Grade the work. This is the rubric.\n")
+
+
+def scored_files(rate=None, factory_extra="", blueprint=SCORED_BLUEPRINT):
+    out = {"scorers/by-worker/scorer.md": scorer("By Worker", "workers: [writer]", rate),
+           "scorers/by-stage/scorer.md": scorer("By Stage", "stages: [draft]", rate),
+           "scorers/whole-run/scorer.md": scorer("Whole Run", "scopeMode: task", rate),
+           "workers/writer/worker.md": SCORED_WORKER}
+    out["factory.yaml"] = MINIMAL_FACTORY + factory_extra + (
+        "blueprint:\n" + textwrap.indent(textwrap.dedent(blueprint), "  ") if blueprint else "")
+    return out
+
+
+class ScoredRun(TmpDirMixin):
+    """A run of the scored factory: `start` applies it and starts a run, `drive` finishes it."""
+
+    def start(self, rate=None, factory_extra="", extra_files=None, blueprint=SCORED_BLUEPRINT):
+        from runtime import Runtime
+        f = scored_files(rate, factory_extra, blueprint)
+        f.update(extra_files or {})
+        self.root = make_tree(self.tmp, f)
+        self.compiled, self.fake, self.store, self.settings = apply_tree(self, self.root)
+        self.rt = Runtime(self.store, self.fake, self.settings)
+        self.run_id = self.rt.start_run("demo", "write it")
+
+    def scores(self):
+        from store import rows
+        with self.store.tx() as c:
+            return [dict(r) for r in rows(c, "SELECT * FROM scores ORDER BY id")]
+
+    def complete(self, task_id):
+        self.fake.finish(task_id)
+        self.rt.task_completed(task_id)
+
+    def drive(self):
+        """foreman drafts and hands off; writer polishes and ends the run."""
+        self.rt.advance("t1", SCORED_FOREMAN, to="polish", outputs="the draft")
+        self.complete("t1")
+        self.rt.materialize(self.run_id)
+        self.rt.advance("t2", SCORED_WRITER, to="end", outputs="done")
+        self.complete("t2")

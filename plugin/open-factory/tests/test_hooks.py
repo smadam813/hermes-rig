@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -8,9 +9,10 @@ from unittest import mock
 import hooks
 import paths
 import prompts
+import scorers
 from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree, plugin_env
 from runtime import Runtime
-from store import one
+from store import insert, one
 
 F = "of-demo-foreman"
 A = "of-demo-a"
@@ -136,6 +138,65 @@ class Hooks(TmpDirMixin, unittest.TestCase):
             hooks.on_tick()
             hooks._thread.join(5)
         self.assertIn("RuntimeError: reconcile exploded", self.log())
+
+    def pending_score(self):
+        with self.store.tx() as c:
+            insert(c, "scores", run_id=self.run_id, factory="demo", scorer="S", subject_kind="run",
+                   subject_id=self.run_id, worker="", stage="", state="pending", passing_score=0.5, created_at=1.0)
+
+    def tick(self):
+        """on_tick, then wait for the threads it started."""
+        hooks.on_tick()
+        for thread in (hooks._thread, hooks._scoring_thread):
+            if thread is not None:
+                thread.join(5)
+
+    def test_tick_starts_a_scoring_pass_when_a_row_is_due(self):
+        self.start()
+        self.pending_score()
+        with mock.patch.object(scorers, "run_pass") as run_pass:
+            self.tick()
+            thread = hooks._scoring_thread
+        self.assertEqual((thread.name, thread.daemon), ("open-factory-scoring", True))
+        run_pass.assert_called_once_with(self.store, self.fake, self.rt.settings)
+
+    def test_tick_starts_nothing_when_no_row_is_due(self):
+        self.start()
+        hooks._scoring_thread = None
+        with mock.patch.object(scorers, "run_pass") as run_pass:
+            self.tick()
+        self.assertIsNone(hooks._scoring_thread)
+        run_pass.assert_not_called()
+
+    def test_tick_does_not_start_a_second_pass_while_one_runs(self):
+        self.start()
+        self.pending_score()
+        release = threading.Event()
+        with mock.patch.object(scorers, "run_pass", side_effect=lambda *_a: release.wait(5)) as run_pass:
+            hooks.on_tick()
+            first = hooks._scoring_thread
+            hooks.on_tick()
+            self.assertIs(hooks._scoring_thread, first)
+            release.set()
+            first.join(5)
+            self.tick()
+        self.assertEqual(run_pass.call_count, 2)
+
+    def test_tick_logs_a_failing_pass(self):
+        self.start()
+        self.pending_score()
+        with mock.patch.object(scorers, "run_pass", side_effect=RuntimeError("pass exploded")):
+            self.tick()
+        self.assertIn("RuntimeError: pass exploded", self.log())
+
+    def test_tick_survives_a_scoring_error(self):
+        self.start()
+        with mock.patch.object(self.rt, "reconcile") as reconcile, \
+                mock.patch.object(scorers, "has_due", side_effect=RuntimeError("has_due exploded")):
+            self.assertIsNone(hooks.on_tick())
+            hooks._thread.join(5)
+        self.assertEqual(reconcile.call_count, 1)
+        self.assertIn("RuntimeError: has_due exploded", self.log())
 
     def test_register(self):
         hooks_seen, sections = [], []

@@ -1,65 +1,13 @@
-import textwrap
 import unittest
 from unittest import mock
 
 import scorers
-from helpers import MINIMAL_FACTORY, TmpDirMixin, apply_tree, make_tree
+from helpers import (SCORED_FOREMAN as F, SCORED_WRITER as W, ScoredRun, apply_tree, make_tree, scored_files as files,
+                     scorer)
 from runtime import Runtime
-from store import rows
-
-F = "of-demo-foreman"
-W = "of-demo-writer"
-WORKER = "---\nworkerRole: custom\n---\nYou write.\n"
-BLUEPRINT = """
-    worker: foreman
-    start: {to: draft}
-    stages:
-      draft: {worker: foreman, prompt: write a draft, outputs: a draft, to: polish}
-      polish: {worker: writer, prompt: polish it, to: end}
-"""
 
 
-def scorer(name, target, rate=None, extra=""):
-    sampling = f"samplingRate: {rate}\n" if rate is not None else ""
-    return (f"---\nname: {name}\n{target}\nlabels:\n  - {{value: good, score: 1, description: fine}}\n"
-            f"  - {{value: bad, score: 0, description: poor}}\npassingScore: 0.5\n{sampling}{extra}---\n"
-            f"Grade the work. This is the rubric.\n")
-
-
-def files(rate=None, factory_extra="", blueprint=True):
-    out = {"scorers/by-worker/scorer.md": scorer("By Worker", "workers: [writer]", rate),
-           "scorers/by-stage/scorer.md": scorer("By Stage", "stages: [draft]", rate),
-           "scorers/whole-run/scorer.md": scorer("Whole Run", "scopeMode: task", rate),
-           "workers/writer/worker.md": WORKER}
-    out["factory.yaml"] = MINIMAL_FACTORY + factory_extra + (
-        "blueprint:\n" + textwrap.indent(textwrap.dedent(BLUEPRINT), "  ") if blueprint else "")
-    return out
-
-
-class Due(TmpDirMixin, unittest.TestCase):
-    def start(self, rate=None, factory_extra="", extra_files=None):
-        f = files(rate, factory_extra)
-        f.update(extra_files or {})
-        self.compiled, self.fake, self.store, self.settings = apply_tree(self, make_tree(self.tmp, f))
-        self.rt = Runtime(self.store, self.fake, self.settings)
-        self.run_id = self.rt.start_run("demo", "write it")
-
-    def scores(self):
-        with self.store.tx() as c:
-            return [dict(r) for r in rows(c, "SELECT * FROM scores ORDER BY id")]
-
-    def complete(self, task_id):
-        self.fake.finish(task_id)
-        self.rt.task_completed(task_id)
-
-    def drive(self):
-        """foreman drafts and hands off; writer polishes and ends the run. Returns after the first task completes."""
-        self.rt.advance("t1", F, to="polish", outputs="the draft")
-        self.complete("t1")
-        self.rt.materialize(self.run_id)
-        self.rt.advance("t2", W, to="end", outputs="done")
-        self.complete("t2")
-
+class Due(ScoredRun, unittest.TestCase):
     def test_definitions_read_targets_labels_and_judge_model(self):
         self.start()
         defs = {d.name: d for d in scorers.definitions(self.compiled, self.settings)}

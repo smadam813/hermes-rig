@@ -9,18 +9,20 @@ import threading
 import time
 
 try:
-    from . import paths, prompts
+    from . import paths, prompts, scorers
     from . import runtime as runtime_mod
     from .store import one
 except ImportError:
     import paths
     import prompts
     import runtime as runtime_mod
+    import scorers
     from store import one
 
 RECONCILE_EVERY = 60.0   # seconds, across all processes
 
 _thread: threading.Thread | None = None   # the latest reconcile thread this process started
+_scoring_thread: threading.Thread | None = None   # the latest scoring thread this process started
 
 
 def on_completed(**kw) -> None:
@@ -76,12 +78,16 @@ def _reconcile(fd: int) -> None:
         os.close(fd)
 
 
-def on_tick(**kw) -> None:
-    """on_kanban_dispatch_tick: start a reconcile in a daemon thread, at most once per RECONCILE_EVERY."""
+def _score(rt) -> None:
+    try:
+        scorers.run_pass(rt.store, rt.board, rt.settings)
+    except Exception:
+        runtime_mod.log_exception("scoring pass")
+
+
+def _tick_reconcile() -> None:
     global _thread
     try:
-        if not paths.db_path().exists():
-            return
         fd = _claim_reconcile()
         if fd is None:
             return
@@ -94,6 +100,35 @@ def on_tick(**kw) -> None:
         _thread = thread
     except Exception:
         runtime_mod.log_exception("on_kanban_dispatch_tick")
+
+
+def _tick_scoring() -> None:
+    """Start a scoring pass in a daemon thread when a score is due and this process's last pass has ended."""
+    global _scoring_thread
+    try:
+        if _scoring_thread is not None and _scoring_thread.is_alive():
+            return
+        rt = runtime_mod.default_runtime()
+        if not scorers.has_due(rt.store, time.time()):
+            return
+        thread = threading.Thread(target=_score, args=(rt,), name="open-factory-scoring", daemon=True)
+        thread.start()
+        _scoring_thread = thread
+    except Exception:
+        runtime_mod.log_exception("on_kanban_dispatch_tick scoring")
+
+
+def on_tick(**kw) -> None:
+    """on_kanban_dispatch_tick: start a reconcile in a daemon thread, at most once per RECONCILE_EVERY, and a
+    scoring pass when a score is due. The two are independent: one failing does not stop the other."""
+    try:
+        if not paths.db_path().exists():
+            return
+    except Exception:
+        runtime_mod.log_exception("on_kanban_dispatch_tick")
+        return
+    _tick_reconcile()
+    _tick_scoring()
 
 
 def prompt_section(info=None, **_kw) -> str:
