@@ -419,9 +419,11 @@ class Runtime:
         gate = one(c, "SELECT * FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1", run_id)
         if gate is None or self._gate_was_blocked(c, gate["id"]):
             return None
-        if gate["opened_at"] is not None and gate["opened_at"] > self.now() - GATE_BLOCK_GRACE:
-            return None
-        return gate
+        return None if self._gate_young(gate) else gate
+
+    def _gate_young(self, gate) -> bool:
+        """The gate opened less than GATE_BLOCK_GRACE ago: the call that opened it may still be blocking it."""
+        return gate["opened_at"] is not None and gate["opened_at"] > self.now() - GATE_BLOCK_GRACE
 
     @staticmethod
     def _latest_gate(c, visit_id: int, name: str):
@@ -778,21 +780,24 @@ class Runtime:
             answer = self._person_answer(run, gate, info) if info is not None and a["task_id"] else NO_ANSWER
         now = self.now()
         unblock = blocked
+        target_gated = a is not None and a["state"] == "gated"   # what `answer` unblocks, if it settles the gate
         with self.store.tx() as c:   # store first ...
             self._paused(c, run_id)
             a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"]) if a is not None else None
             was_open = gate is not None
             gate = one(c, "SELECT * FROM gates WHERE id=?", gate["id"]) if gate is not None else None
             gate_open = gate is not None and gate["state"] == "open"
-            if was_open and not gate_open:   # `answer` landed since the read: it unblocks the task itself
-                unblock = False
+            if was_open and not gate_open and target_gated:   # `answer` landed since the read and unblocks
+                unblock = False                                   # this gated task itself
             if a is not None and a["state"] == "handed_off" and a["final"] and not blocked:
                 update(c, "assignments", a["id"], state="finished")
                 update(c, "runs", run_id, status="done", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_done", task=a["task_id"], summary=None)
                 return
-            if (gate_open and blocked and self._gate_was_blocked(c, gate["id"]) and a["task_id"]
-                    and a["state"] in ("active", "gated")):
+            # Blocked for the gate: its event is written, or it is too young for its block to have been
+            # recorded yet (the opener blocks, then records gate_blocked).
+            if (gate_open and blocked and (self._gate_was_blocked(c, gate["id"]) or self._gate_young(gate))
+                    and a["task_id"] and a["state"] in ("active", "gated")):
                 update(c, "assignments", a["id"], state="gated")   # still waiting at its gate: leave it there
                 update(c, "runs", run_id, status="waiting", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_resumed", task=None)
@@ -867,7 +872,8 @@ class Runtime:
             if info.status == "done":
                 self.task_completed(a["task_id"], info.summary)
             elif info.status == "blocked" and a["state"] == "active" and self._answered_not_unblocked(a):
-                self.board.unblock(run["board"], a["task_id"])   # `answer` committed, then never reached the board
+                # `answer` committed, then never reached the board
+                self._unblock(run["board"], a["task_id"], f"reconcile of run {run_id}")
             elif info.status == "blocked" and a["state"] != "gated":   # a gated task waits at its gate
                 self.task_blocked(a["task_id"], "found blocked")
             elif info.status == "archived":

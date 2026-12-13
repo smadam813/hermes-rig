@@ -119,6 +119,39 @@ class Reconcile(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_row()["status"], "running")
         self.assertIn("board unreachable", (paths.home() / "plugin.log").read_text(encoding="utf-8"))
 
+    def test_reconcile_does_not_log_an_unblock_that_lost_a_race_as_a_failure(self):
+        self.start(GATED)
+        self.rt.advance("t1", F, to="end", outputs="o")
+        real_unblock = self.fake.unblock
+
+        def unreachable(board, task_id):
+            raise BoardError("board unreachable")
+
+        self.fake.unblock = unreachable
+        with self.assertRaises(BoardError):
+            self.rt.answer(self.run_id, "customers")
+
+        def strict(board, task_id):   # like `hermes kanban unblock` on a task that is not blocked
+            if self.fake.tasks[task_id]["status"] != "blocked":
+                raise BoardError(f"task {task_id} is not blocked")
+            real_unblock(board, task_id)
+
+        self.fake.unblock = strict
+        real_show = self.fake.show
+
+        def show(board, task_id):   # reconcile reads t1 blocked, then someone else unblocks it
+            self.fake.show = real_show
+            info = real_show(board, task_id)
+            self.fake.tasks[task_id]["status"] = "ready"
+            return info
+
+        self.fake.show = show
+        self.rt.reconcile()
+        log = (paths.home() / "plugin.log").read_text(encoding="utf-8")
+        self.assertNotIn(f"reconcile {self.run_id}\n", log)
+        self.assertIn("no longer blocked", log)
+        self.assertEqual(self.run_row()["status"], "running")
+
     def test_reconcile_blocks_a_gate_the_board_never_blocked(self):
         self.start(GATED)
         real_block = self.fake.block

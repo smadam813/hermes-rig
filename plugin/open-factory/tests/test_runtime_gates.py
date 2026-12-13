@@ -472,17 +472,63 @@ class Gates(TmpDirMixin, unittest.TestCase):
         with self.store.tx() as c:
             c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
         calls = len(self.fake.calls)
+        self.later()   # a younger gate's own block may not be recorded yet: resume would keep it waiting
         self.rt.resume(self.run_id)
         self.assertEqual(self.fake.calls[calls:], [("comment", "of-demo", "t1", "Run resumed."),
                                                    ("unblock", "of-demo", "t1")])
         self.assertEqual(self.run_row()["status"], "running")
         self.assertEqual(self.assignment("t1")["state"], "active")
         self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
-        self.later()
         r = self.rt.status("t1", F)   # the next tool call asks the gate again
         self.assertEqual((r["result"], r["gate"]), ("gate_opened", "g"))
         self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
         self.assertEqual(self.run_row()["status"], "waiting")
+
+    def test_resume_before_the_gate_blocked_event_keeps_a_young_gate_waiting(self):
+        self.start()
+        real_block = self.fake.block
+        calls = []
+
+        def block(board, task_id, reason):   # the block lands, the run is paused, resume runs: no event yet
+            self.fake.block = real_block
+            real_block(board, task_id, reason)
+            with self.store.tx() as c:
+                c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+            calls.append(len(self.fake.calls))
+            self.rt.resume(self.run_id)
+            calls.append(len(self.fake.calls))
+
+        self.fake.block = block
+        self.assertEqual(self.rt.advance("t1", F, to="two", outputs="o")["result"], "gate_opened")
+        self.assertEqual(calls[0], calls[1])   # resume made no board calls
+        self.assertEqual(self.fake.tasks["t1"]["status"], "blocked")
+        self.assertEqual(self.assignment("t1")["state"], "gated")
+        self.assertEqual(self.run_row()["status"], "waiting")
+        self.assertEqual([(g["state"], g["answer"]) for g in self.gate_rows()], [("open", None)])
+
+    def test_resume_unblocks_a_requeued_task_when_an_answer_lands_that_cannot_unblock_it(self):
+        self.start()
+        self.fail_next_block()
+        self.rt.advance("t1", F, to="two", outputs="o")
+        self.fake.finish("t1")
+        self.rt.task_completed("t1")   # requeued as t2, the gate still open
+        self.fake.block("of-demo", "t2", "the worker is stuck")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        real_show = self.fake.show
+
+        def show(board, task_id):   # resume reads t2 blocked, then `hermes factory answer` lands
+            self.fake.show = real_show
+            info = real_show(board, task_id)
+            self.rt.answer(self.run_id, "customers")
+            return info
+
+        self.fake.show = show
+        self.rt.resume(self.run_id)
+        self.assertEqual(self.board_calls("unblock"), [("unblock", "of-demo", "t2")])
+        self.assertEqual(self.fake.tasks["t2"]["status"], "ready")
+        self.assertEqual(self.assignment("t2")["state"], "active")
+        self.assertEqual(self.run_row()["status"], "running")
 
     def test_paused_run_materializes_nothing(self):
         self.start(CHILD)
