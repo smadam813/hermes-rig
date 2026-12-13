@@ -250,12 +250,15 @@ The first attempts at `01-linear.sh` failed before any prompt work was possible:
    `config.yaml`, so the factory tools are in the model's tool list from the start. Test:
    `test_apply_writes_profile_files`.
 
-Not fixed (left for the owner to decide): the image sets `HERMES_WRITE_SAFE_ROOT=/opt/data`, so
-the `write_file` / `patch` tools refuse to write under `/workspaces/runs/<run>` (`Write denied:
-'/workspaces/runs/…/extract.md' is outside HERMES_WRITE_SAFE_ROOT`). Workers can still write
-there with `terminal` or `execute_code`, which is what they did. Adding `/workspaces` to that
-variable for the `hermes` service would let the file tools write in run worktrees; it was not
-changed here because it widens a Hermes write guard.
+Fixed after the run, at the owner's request: the image sets `HERMES_WRITE_SAFE_ROOT=/opt/data`, so
+the `write_file` / `patch` tools refused to write under `/workspaces/runs/<run>` (`Write denied:
+'/workspaces/runs/…/extract.md' is outside HERMES_WRITE_SAFE_ROOT`), and workers fell back to
+`terminal` or `execute_code`. `compose.yaml` now sets `HERMES_WRITE_SAFE_ROOT=/opt/data:/workspaces`
+for the `hermes` service (Hermes splits it on `:`), so the file tools work in run worktrees.
+
+Hermes also writes `gateway.multiplex_profiles: true` into the root `config.yaml` once worker
+profiles exist, which made `rig/verify.sh`'s `config-in-place` check fail after any run.
+`rig/config/config.yaml` now carries that key, as it already does `_default_plugins_installed`.
 
 ### Results
 

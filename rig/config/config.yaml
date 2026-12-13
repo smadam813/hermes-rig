@@ -95,3 +95,8 @@ _default_plugins_installed:
   - hermes-mobile-app-connector
   - qqbot
   - weixin
+
+# Hermes turns this on and writes it here once worker profiles exist (every applied
+# factory has some); keeping it here leaves the copied config unchanged.
+gateway:
+  multiplex_profiles: true

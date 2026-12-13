@@ -64,6 +64,10 @@ services:
       - ./plugin/open-factory:/opt/data/plugins/open-factory:ro
       - ./factories:/factories:ro
     env_file: .env
+    environment:
+      # Workers' file tools may write in run folders as well as Hermes's own data.
+      # Hermes splits this on ":" (os.pathsep).
+      HERMES_WRITE_SAFE_ROOT: /opt/data:/workspaces
     cap_drop: [NET_RAW]
     mem_limit: 8g
     restart: unless-stopped
