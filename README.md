@@ -66,6 +66,49 @@ Capabilities > Plugins > Kanban.
 The behaviour checks behind these notes are in `rig/checks/` and their results in
 `docs/rig-findings.md`.
 
+## Validate a factory
+
+Put your own factory trees (Open Factory Spec 0.1) in `factories/`, which appears read-only
+inside the container as `/factories`. Then:
+
+```bash
+docker compose exec -u hermes hermes hermes factory validate /factories/my-factory
+```
+
+The report sorts everything into three groups:
+
+- **Refused:** problems that must be fixed. These are schema violations, broken cross-file
+  rules from the spec (one foreman, known runners and stages, reachable `end`, and so on),
+  and a restrictive `networkPolicy`, because this rig cannot enforce one.
+- **Not enforced:** accepted, but this runtime does not provide it. That covers model
+  substitutions (every model is mapped to the local one by `model_map` in
+  `rig/config/open-factory.yaml`), harnesses, runners, secrets, MCP servers, integrations,
+  cloud providers, webhooks, non-schedule triggers, benchmarks and deferred repositories.
+- **Honoured:** workers, skills, the blueprint, schedule automations and scorers.
+
+The last line is `OK: <name> can be applied.` or `FAILED: <N> problem(s) must be fixed.`
+
+Options:
+
+- `--allow-unenforced` accepts a restrictive `networkPolicy` as a warning. Workers then keep
+  the rig's open internet access.
+- `--json` prints `{"ok": …, "findings": […]}` and nothing else.
+
+Exit codes: `0` the factory can be applied, `1` problems were found, `2` the path is not a
+factory (no `factory.yaml`).
+
+### The example factories
+
+`factories/examples/` holds Warp's example factories, unmodified, at a pinned commit. They are
+written in Warp's own `v1alpha1` dialect, not Open Factory Spec 0.1, so validating one gives a
+single refusal that says so. `factories/examples-0.1/` holds mechanical 0.1 translations made by
+`factories/translate-v1alpha1.py`. The plugin's tests use these as conformance fixtures, and they
+are the ones to try:
+
+```bash
+docker compose exec -u hermes hermes hermes factory validate /factories/examples-0.1/blueprint-human-gate
+```
+
 ## What the container can and cannot reach
 
 - **Can:** the model server on the Mac (port 8000 only) and the public internet.
