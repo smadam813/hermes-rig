@@ -22,3 +22,4 @@ two each; check 5 waits for a cron minute; check 6 asks you a question.
 | `06-webapp-kanban.sh` | Does the Webapp show the board; can its Kanban page be enabled by config? |
 | `07-step-fields-and-goal.sh` | What are `workflow_template_id` / `current_step_key`; what does `--goal` do? |
 | `08-design-facts.sh` | Do the design's facts from the main branch hold on v1.0.3? |
+| `09-tool-context.sh` | What does a plugin tool see inside a board worker, and can it comment, create tasks and block its own task? (temporarily edits the plugin; restored from git) |

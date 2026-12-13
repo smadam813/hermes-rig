@@ -160,6 +160,39 @@ needed. The README must tell users to enable Kanban once per browser.
 - `jsonschema` 4.26, `referencing` and `ruamel.yaml` import in the image's Python 3.14.9.
 - `hermes kanban create … --json` returns an object with `id`.
 
+## 9. What does a plugin tool see inside a board worker, and can it drive the board itself?
+
+**Result: yes.** (Added while planning step 2.)
+Command: `sh rig/checks/09-tool-context.sh`. It temporarily adds a probe tool, a system-prompt
+section and hook tracing to the plugin. One task calls the probe, which comments on its own
+task, creates a child task twice with the same idempotency key, then blocks its own task. The
+script then comments, unblocks and waits for the second run.
+
+Observed:
+- The handler runs in the worker's own process (one process per run) with `HERMES_HOME` set to
+  the profile folder and `HERMES_PROFILE`, `HERMES_KANBAN_TASK`, `HERMES_KANBAN_BOARD`,
+  `HERMES_KANBAN_RUN_ID` and `HERMES_KANBAN_WORKSPACE` set. Keyword arguments: `task_id`,
+  `session_id`, `conversation_id`, `user_task`.
+- From inside the handler, `hermes kanban --board <b> comment|create|block` all exit 0 on the
+  worker's own running task. Creating twice with one `--idempotency-key` gave one task.
+- After the tool blocked the task and told the worker to stop, run 1 ended as `blocked` after
+  12 seconds. `kanban_task_blocked` fired in the `hermes kanban block` subprocess, not in the
+  worker (a different pid, same `HERMES_HOME`). Hooks fire in whichever process commits.
+- After a comment and unblock, run 2 completed. The child task created with `--parent` stayed
+  out of the queue until its parent was done, then ran.
+- A section registered with `ctx.register_system_prompt_section(id, callable)` reached the
+  worker's session (the worker reported the word only the section contained). The callable
+  gets `client, client_version, conversation_id, cwd, model, platform, profile_name, provider,
+  session_id`, and `HERMES_KANBAN_TASK` is set when it runs.
+- `hermes kanban show <id> --json` returns `task, comments, events, runs, parents, children,
+  latest_summary`. A comment has `author, body, created_at` (Unix seconds). A run has `id,
+  profile, status, outcome, summary, error, metadata, started_at, ended_at`. The task's `result`
+  was null; the completion summary is in `latest_summary` and on the run.
+
+For the next plan: plugin tools can find their task from the environment, open a gate by
+blocking their own task, and queue follow-on tasks with `--parent` and `--idempotency-key`. Hook
+callbacks must work in any process, including the plugin's own `hermes kanban` subprocesses.
+
 ## Other notes for the next plan
 
 - In v1.0.3, unattended approvals are `approvals.unattended_mode`, `cron_mode` and
