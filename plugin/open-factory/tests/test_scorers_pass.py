@@ -10,7 +10,7 @@ import paths
 import scorers
 from helpers import MINIMAL_FACTORY, SCORED_FOREMAN as F, SCORED_WRITER as W, ScoredRun, make_tree, scorer
 from runtime import Runtime
-from store import insert
+from store import insert, one
 
 BASE_URL = "http://h:8000/v1"
 CHECKER = "---\nworkerRole: custom\n---\nYou check.\n"
@@ -328,6 +328,47 @@ class Pass(ScoredRun, unittest.TestCase):
         self.assertEqual(judge_call.calls, [])
         self.assertEqual(self.run_pass(judge_call)["scored"], 3)
 
+    def test_a_waiting_pass_says_so_once_then_blocks_until_the_lock_is_free(self):
+        self.finished()
+        said = []
+        held = open(paths.home() / "scoring.lock", "w")
+        fcntl.flock(held, fcntl.LOCK_EX)
+
+        def release():
+            said.append("waiting")
+            held.close()   # the other process finishes
+
+        counts = self.run_pass(wait=True, on_wait=release)
+        self.assertEqual((said, counts["scored"]), (["waiting"], 3))
+        self.assertEqual(self.run_pass(wait=True, on_wait=release)["scored"], 0)
+        self.assertEqual(said, ["waiting"])   # a free lock does not announce a wait
+
+    def test_passed_uses_the_current_passing_score_and_records_it(self):
+        self.finished()
+        path = self.root / "scorers" / "by-worker" / "scorer.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("passingScore: 0.5", "passingScore: 0.3")
+                        .replace("  - {value: bad,", "  - {value: meh, score: 0.4, description: so-so}\n  - {value: bad,"),
+                        encoding="utf-8")
+        validation, _ = compiler.apply(self.root, settings=self.settings, board=self.fake, store=self.store, force=True)
+        self.assertTrue(validation.ok)
+        self.run_pass(lambda *_a: '{"label": "meh", "reason": "ok"}')
+        by_name = {r["scorer"]: r for r in self.scores()}   # 0.4 passes the new 0.3, and fails the queued 0.5
+        self.assertEqual((by_name["By Worker"]["passed"], by_name["By Worker"]["passing_score"]), (1, 0.3))
+
+    def test_resume_reaching_done_queues_the_scores(self):
+        self.start()
+        self.rt.advance("t1", F, to="polish", outputs="the draft")
+        self.complete("t1")
+        self.rt.materialize(self.run_id)
+        self.rt.advance("t2", W, to="end", outputs="done")
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='paused', pause_reason='by hand'")
+        self.assertEqual([r["scorer"] for r in self.scores()], ["By Stage"])   # the run is not done yet
+        self.rt.resume(self.run_id)
+        with self.store.read() as c:
+            self.assertEqual(one(c, "SELECT status FROM runs WHERE id=?", self.run_id)["status"], "done")
+        self.assertEqual(sorted(r["scorer"] for r in self.scores()), ["By Stage", "By Worker", "Whole Run"])
+
     def test_the_lock_is_released_when_a_pass_fails(self):
         self.finished()
         with mock.patch.object(scorers, "rows", side_effect=RuntimeError("store exploded")):
@@ -356,9 +397,6 @@ class Pass(ScoredRun, unittest.TestCase):
                 c.execute("UPDATE scores SET state=?, tried_at=NULL WHERE id=?", (state, first))
             self.assertFalse(scorers.has_due(self.store, 1000.0))
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Results(ScoredRun, unittest.TestCase):
@@ -410,3 +448,7 @@ class Summarize(unittest.TestCase):
         self.assertEqual(scorers.summarize(rows), [
             {"scorer": "A", "scored": 2, "passed": 1, "mean": 0.6, "pending": 0, "skipped": 1, "failed": 0},
             {"scorer": "B", "scored": 0, "passed": 0, "mean": None, "pending": 1, "skipped": 0, "failed": 0}])
+
+
+if __name__ == "__main__":
+    unittest.main()

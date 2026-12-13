@@ -236,8 +236,8 @@ def _transcript(board, compiled, run, tasks: list) -> str:
     return "\n\n".join(parts)
 
 
-def _score_row(store, board, settings: dict, row, complete: Complete, cache: dict) -> tuple[str, float, str]:
-    """Judge one row. Returns (label, score, reason). Raises _Unscorable, or anything else for a counted attempt."""
+def _score_row(store, board, settings: dict, row, complete: Complete, cache: dict) -> tuple[str, float, str, float]:
+    """Judge one row. Returns (label, score, reason, passing_score of the scorer as defined now). Raises _Unscorable, or anything else for a counted attempt."""
     with store.read() as c:
         run = one(c, "SELECT * FROM runs WHERE id=?", row["run_id"])
     slug = row["factory"]
@@ -268,19 +268,26 @@ def _score_row(store, board, settings: dict, row, complete: Complete, cache: dic
     reply = complete(base_url, api_key, d.model, messages, _setting(settings, "timeout_seconds", DEFAULT_TIMEOUT))
     label, reason = judge.parse_reply(reply, [l.value for l in d.labels])
     score = next(l.score for l in d.labels if l.value == label)
-    return label, score, reason
+    return label, score, reason, d.passing_score
 
 
-def _lock(wait: bool) -> int | None:
-    """The scoring lock's file descriptor (close it to release), or None when another process holds it."""
+def _lock(wait: bool, on_wait: Callable[[], None] | None = None) -> int | None:
+    """The scoring lock's file descriptor (close it to release), or None when another process holds it.
+
+    With `wait`, a held lock calls `on_wait` once and then blocks until it is free."""
     home = paths.home()
     home.mkdir(parents=True, exist_ok=True)
     fd = os.open(home / "scoring.lock", os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not wait:
+                os.close(fd)
+                return None
+            if on_wait is not None:
+                on_wait()
+            fcntl.flock(fd, fcntl.LOCK_EX)
     except BaseException:
         os.close(fd)
         raise
@@ -296,10 +303,11 @@ def _log(context: str) -> None:
 
 
 def run_pass(store, board, settings: dict, *, complete: Complete = judge.complete, now: Callable[[], float] = time.time,
-             run_id: str | None = None, wait: bool = False) -> dict | None:
+             run_id: str | None = None, wait: bool = False, on_wait: Callable[[], None] | None = None) -> dict | None:
     """Attempt every pending row that is due once (with `run_id`, every pending row of that run, due or not).
-    Returns counts {"scored", "failed", "retry"}; None when another process holds the lock and `wait` is False."""
-    fd = _lock(wait)
+    Returns counts {"scored", "failed", "retry"}; None when another process holds the lock and `wait` is False.
+    With `wait`, `on_wait` is called once if the lock is held, before blocking for it."""
+    fd = _lock(wait, on_wait)
     if fd is None:
         return None
     try:
@@ -327,10 +335,10 @@ def run_pass(store, board, settings: dict, *, complete: Complete = judge.complet
 def _attempt_row(store, board, settings, row, complete, now, cache) -> str | None:
     """One attempt on one row, recorded. Returns which count it adds to; None when the row stopped being pending."""
     try:
-        label, score, reason = _score_row(store, board, settings, row, complete, cache)
+        label, score, reason, passing_score = _score_row(store, board, settings, row, complete, cache)
         outcome = "scored"
-        fields = dict(state="scored", label=label, score=score, passed=int(score >= row["passing_score"]),
-                      reason=reason, scored_at=now(), error=None)
+        fields = dict(state="scored", label=label, score=score, passed=int(score >= passing_score),
+                      passing_score=passing_score, reason=reason, scored_at=now(), error=None)
     except _Unscorable as exc:
         outcome, fields = "failed", dict(state="failed", error=str(exc))
     except Exception as exc:

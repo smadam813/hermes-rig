@@ -338,7 +338,7 @@ def _result_text(d: dict) -> str:
     if d["state"] == "skipped":
         return scorers.NOT_SAMPLED
     if d["state"] == "failed":
-        return f"failed: {(d['error'] or '')[:60]}"
+        return f"failed: {' '.join((d['error'] or '').split())[:60]}"
     return d["state"]
 
 
@@ -365,7 +365,7 @@ def scores_text(found: list[dict], summary: list[dict], reasons: bool) -> str:
     for n, line in enumerate(table):
         lines.append("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip())
         if reasons and n and found[n - 1]["state"] == "scored" and found[n - 1]["reason"]:
-            lines.append(f"  {found[n - 1]['reason']}")
+            lines.append(f"  {' '.join(found[n - 1]['reason'].split())}")
     return "\n".join(lines + [""] + [_summary_line(e) for e in summary])
 
 
@@ -405,7 +405,8 @@ def _score(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     runtime.queue_scores(args.run, force=True)
-    scorers.run_pass(runtime.store, runtime.board, runtime.settings, complete=JUDGE, run_id=args.run, wait=True)
+    scorers.run_pass(runtime.store, runtime.board, runtime.settings, complete=JUDGE, run_id=args.run, wait=True,
+                    on_wait=lambda: print("Waiting for a scoring pass in another process…", file=sys.stderr, flush=True))
     with runtime.store.read() as c:
         found = scorers.results(c, run_id=args.run)
     _print_scores(found, args.json, reasons=True)

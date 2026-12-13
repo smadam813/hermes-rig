@@ -700,11 +700,12 @@ class Runtime:
     def queue_scores(self, run_id: str, *, force: bool = False) -> int:
         """Write the score rows that are due for the run. Never raises: a failure is logged and counts as 0."""
         try:
+            with self.store.read() as c:
+                run = one(c, "SELECT factory FROM runs WHERE id=?", run_id)
+            if run is None:
+                return 0
+            compiled = self._compiled(run["factory"])   # loaded before the write lock is taken
             with self.store.tx() as c:
-                run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
-                if run is None:
-                    return 0
-                compiled = self._compiled(run["factory"])
                 return scorers.enqueue(c, compiled, run_id, self.settings, now=self.now(), rng=self.rng, force=force)
         except Exception:
             log_exception(f"queue scores {run_id}")

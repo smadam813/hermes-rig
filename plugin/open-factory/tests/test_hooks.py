@@ -26,6 +26,7 @@ HOOK_KW = dict(board="of-demo", run_id=1, assignee=F, profile_name=F, telemetry_
 class Hooks(TmpDirMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        hooks._thread = hooks._scoring_thread = None
         saved = os.environ.pop("HERMES_KANBAN_TASK", None)
         if saved is not None:
             self.addCleanup(os.environ.__setitem__, "HERMES_KANBAN_TASK", saved)

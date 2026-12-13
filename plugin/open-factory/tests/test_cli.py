@@ -295,12 +295,12 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
             for row in c.execute("SELECT id FROM scores").fetchall():
                 c.execute("DELETE FROM scores WHERE id=?", (row["id"],))
             insert(c, "scores", scorer="Task Compliance", state="scored", label="compliant", score=1.0, passed=1,
-                   reason="Followed it.", **base)
+                   reason="Followed\n  it.", **base)
             insert(c, "scores", scorer="Answer Quality", state="scored", label="weak", score=0.2, passed=0,
                    reason="Thin.", **dict(base, subject_kind="stage", subject_id="1"))
             insert(c, "scores", scorer="Whole Run", state="pending", **dict(base, subject_kind="run", subject_id=run_id))
             insert(c, "scores", scorer="Never Sampled", state="skipped", error="not sampled", **base)
-            insert(c, "scores", scorer="Other", state="failed", error="connection refused " + "x" * 80,
+            insert(c, "scores", scorer="Other", state="failed", error="connection\nrefused " + "x" * 80,
                    **dict(base, subject_kind="run", subject_id=run_id))
         code, out, err = run_cli(["scores"], home=home, board=board)
         self.assertEqual(code, 0, err)
@@ -311,7 +311,7 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
         self.assertRegex(lines[2], r"Answer Quality +stage polish \(writer\) +weak +0\.20 +fail$")
         self.assertRegex(lines[3], r"Whole Run +run +pending$")
         self.assertRegex(lines[4], r"Never Sampled +task t2 \(writer\) +not sampled$")
-        self.assertRegex(lines[5], r"Other +run +failed: connection refused x+$")
+        self.assertRegex(lines[5], r"Other +run +failed: connection refused x+$")   # the newline became a space
         self.assertLessEqual(len(lines[5].split("failed: ")[1]), 60)
         self.assertEqual(lines[0].index("SCORER"), lines[1].index("Task Compliance"))
         self.assertIn("\nTask Compliance: 1 scored, 1 passed, mean 1.00\n", out)
@@ -321,7 +321,7 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
         self.assertIn("\nOther: 0 scored, 1 failed", out)
         self.assertNotIn("Followed it.", out)
         code, out, _ = run_cli(["scores", run_id], home=home, board=board)
-        self.assertIn("\n  Followed it.\n", out)
+        self.assertIn("\n  Followed it.\n", out)   # one line, whitespace collapsed
         self.assertIn("\n  Thin.\n", out)
         data = json.loads(run_cli(["scores", "--json"], home=home, board=board)[1])
         self.assertEqual(set(data), {"scores", "summary"})
@@ -374,6 +374,23 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
         code, out, _ = run_cli(["score", run_id], home=home, board=board)
         self.assertEqual(code, 1)
         self.assertEqual(out.count("pending"), 3 + 3)
+
+    def test_score_says_when_it_waits_for_another_process_pass(self):
+        import fcntl
+        import threading
+        home, board, run_id, _ = self.started()
+        cli.JUDGE = lambda *a: good()
+        held = open(home / "scoring.lock", "w")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        timer = threading.Timer(0.3, held.close)
+        timer.start()
+        try:
+            code, out, err = run_cli(["score", run_id], home=home, board=board)
+        finally:
+            timer.join()
+        self.assertEqual(code, 0)
+        self.assertEqual(err.strip(), "Waiting for a scoring pass in another process…")
+        self.assertEqual(out.count("good"), 3)
 
     def test_score_unknown_run_exits_2(self):
         code, out, err = run_cli(["score", "rnothing"], board=FakeBoard())
