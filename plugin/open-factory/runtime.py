@@ -772,7 +772,7 @@ class Runtime:
                 return
             if gate_open and answer is not None:
                 self._record_answer(c, gate, answer)
-                a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"])
+                a = one(c, "SELECT * FROM assignments WHERE id=?", a["id"]) if a is not None else None
             if blocked:
                 if a["task_id"] and a["state"] in ("active", "gated"):
                     update(c, "assignments", a["id"], state="active")
