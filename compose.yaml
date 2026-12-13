@@ -26,13 +26,15 @@ services:
       start_period: 5s
     restart: unless-stopped
 
-  # Copies rig/config into the data volume at every start.
+  # Copies rig/config into the data volume at every start, and gives the hermes user
+  # (uid 10000) the workspaces volume, where runs keep their scratch repositories and worktrees.
   config-init:
     image: alpine:3
     network_mode: none
     volumes:
       - ./rig/config:/src:ro
       - hermes-data:/opt/data
+      - workspaces:/workspaces
     command:
       - sh
       - -euc
@@ -43,6 +45,7 @@ services:
         cp /src/open-factory.yaml /opt/data/open-factory/settings.yaml
         chown 10000:10000 /opt/data /opt/data/plugins /opt/data/config.yaml /opt/data/SOUL.md
         chown -R 10000:10000 /opt/data/open-factory /opt/data/scripts
+        chown 10000:10000 /workspaces
         chmod 600 /opt/data/config.yaml
 
   hermes:

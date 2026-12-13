@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import compile as compiler
 import paths
@@ -25,6 +26,8 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
         cfg = YAML(typ="safe").load((profile / "config.yaml").read_text())
         self.assertEqual(cfg["model"]["default"], "local-model")
         self.assertEqual(cfg["compression"]["threshold"], 0.4)
+        # Hermes defers plugin tools behind tool_search; workers must see the factory tools directly.
+        self.assertEqual(cfg["tools"]["tool_search"]["enabled"], "off")
         self.assertIn("open-factory", cfg["plugins"]["enabled"])
         self.assertNotIn("dispatch_profiles", cfg.get("kanban", {}))
         self.assertEqual(oct((profile / "config.yaml").stat().st_mode & 0o777), "0o600")
@@ -200,6 +203,39 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
         self.assertFalse((paths.factories_dir() / "demo").exists())
         with self.assertRaises(KeyError):
             compiler.remove("demo", board=board, store=store)
+
+    def test_reapply_after_remove_brings_a_deleted_profile_name_back(self):
+        # `hermes profile delete` leaves profiles/.deleted/<name>, and while that record exists Hermes
+        # refuses to make the folder (an audit hook raises FileNotFoundError). Simulate both.
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        compiler.remove("demo", board=board, store=store)
+        profiles = paths.hermes_root() / "profiles"
+        profile, record = profiles / "of-demo-foreman", profiles / ".deleted" / "of-demo-foreman"
+        import shutil
+        shutil.rmtree(profile)
+        record.parent.mkdir()
+        record.write_text("deleted\n")
+        real_mkdir = Path.mkdir
+
+        def guarded(path, *args, **kwargs):
+            if path == profile and record.exists() and not path.exists():
+                raise FileNotFoundError(2, "Profile 'of-demo-foreman' was deleted or renamed", str(path))
+            return real_mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "mkdir", guarded):
+            compiler.apply(_tree(self), settings=settings, board=board, store=store, environ={})
+        self.assertFalse(record.exists())
+        self.assertEqual((profile / "SOUL.md").read_text(), FOREMAN_BODY)
+        self.assertEqual(compiler.load_compiled("demo").profiles, {"foreman": "of-demo-foreman"})
+
+    def test_refused_profile_folder_without_a_deletion_record_still_fails(self):
+        profile = paths.hermes_root() / "profiles" / "of-demo-foreman"
+
+        def refuse(path, *args, **kwargs):
+            raise FileNotFoundError(2, "refused", str(path))
+
+        with mock.patch.object(Path, "mkdir", refuse), self.assertRaises(FileNotFoundError):
+            compiler._profile_home(profile)
 
     def test_remove_refuses_active_runs(self):
         compiled, board, store, settings = apply_tree(self, _tree(self))

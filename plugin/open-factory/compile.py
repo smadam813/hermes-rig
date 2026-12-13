@@ -122,6 +122,15 @@ def _profile_config(root_text: str, model: str) -> str:
     kanban = cfg.get("kanban")
     if isinstance(kanban, dict):
         kanban.pop("dispatch_profiles", None)
+    # Hermes hides plugin tools behind tool_search by default, and a worker that has to search for
+    # factory_status may never find it (docs/rig-findings.md, "End-to-end"). Workers get every tool directly.
+    tools = cfg.get("tools")
+    if not isinstance(tools, dict):
+        tools = cfg["tools"] = {}
+    search = tools.get("tool_search")
+    if not isinstance(search, dict):
+        search = tools["tool_search"] = {}
+    search["enabled"] = "off"
     import io
     buf = io.StringIO()
     yaml.dump(cfg, buf)
@@ -151,6 +160,26 @@ def apply(path: Path, *, settings: dict, board, store: Store, allow_unenforced: 
     except ApplyRefused as exc:
         exc.validation = v
         raise
+
+
+DELETED_RECORDS = ".deleted"   # where `hermes profile delete` records a deleted profile's name
+
+
+def _profile_home(pdir: Path) -> None:
+    """Make a worker's profile folder. After `hermes profile delete` (a removed factory), Hermes refuses
+    to make the folder while profiles/.deleted/<name> exists. `hermes profile create` would clear the
+    record, but the running gateway starts serving the new profile at once, before its plugin link and
+    config are written, and its workers never get the factory tools (docs/rig-findings.md,
+    "End-to-end"). Clear the record
+    ourselves instead, then make the folder."""
+    try:
+        pdir.mkdir(parents=True, exist_ok=True)
+    except FileNotFoundError:
+        record = pdir.parent / DELETED_RECORDS / pdir.name
+        if not record.exists():
+            raise
+        record.unlink()
+        pdir.mkdir(parents=True, exist_ok=True)
 
 
 def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store: Store, force: bool) -> Compiled:
@@ -195,10 +224,10 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
         model = model_for(model_id(w.exec), settings)
         names[wname], models[wname] = w.profile, model
         pdir = profiles_dir / w.profile
-        pdir.mkdir(parents=True, exist_ok=True)
+        _profile_home(pdir)
         (pdir / MARKER).write_text(slug + "\n", encoding="utf-8")
-        (pdir / "SOUL.md").write_text(w.prompt, encoding="utf-8")
-        _write_private(pdir / "config.yaml", _profile_config(root_text, model))
+        # The plugin link first, then the files that make Hermes see a profile (config.yaml, SOUL.md),
+        # so the gateway never picks up a new profile without the factory tools.
         link = pdir / "plugins" / PLUGIN
         link.parent.mkdir(parents=True, exist_ok=True)
         if link.is_symlink() or link.is_file():
@@ -206,6 +235,8 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
         elif link.is_dir():
             shutil.rmtree(link)
         link.symlink_to(plugin_target)
+        _write_private(pdir / "config.yaml", _profile_config(root_text, model))
+        (pdir / "SOUL.md").write_text(w.prompt, encoding="utf-8")
 
         wanted = [(n, rel) for n, rel in w.skills if _safe_name(n)]
         skills_dir = pdir / "skills"
