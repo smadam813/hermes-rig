@@ -6,9 +6,11 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 try:
-    from .findings import Finding, error
+    from .findings import Finding, error, warning
 except ImportError:
-    from findings import Finding, error
+    from findings import Finding, error, warning
+
+MAX_NODES = 100_000   # parsed YAML nodes per file, after alias expansion
 
 
 @dataclass
@@ -39,16 +41,36 @@ class FactoryTree:
 class NotAFactory(Exception):
     """The root is missing, is not a directory, or has no factory.yaml."""
 
-    def __init__(self, path):
+    def __init__(self, path, reason: str = "no factory.yaml found"):
         self.path = str(path)
-        super().__init__(f"Not a factory: {self.path} (no factory.yaml found)")
+        self.reason = reason
+        super().__init__(f"Not a factory: {self.path} ({reason})")
 
 
-def _plain(value):
+class _BadYaml(Exception):
+    pass
+
+
+def _plain(value, budget: list[int] | None = None, on_path: frozenset = frozenset(), where: str = ""):
+    """Copy parsed YAML into plain dicts and lists, refusing what a factory file never needs:
+    keys that are not strings, alias cycles, and alias expansion beyond MAX_NODES nodes."""
+    budget = budget if budget is not None else [MAX_NODES]
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _BadYaml(f"the document is too large or expands too many aliases (more than {MAX_NODES} values)")
+    if isinstance(value, (dict, list)):
+        if id(value) in on_path:
+            raise _BadYaml(f"an alias refers to itself at {where or '/'}")
+        on_path = on_path | {id(value)}
     if isinstance(value, dict):
-        return {k: _plain(v) for k, v in value.items()}
+        out = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise _BadYaml(f"mapping keys must be strings; found {k!r} at {where or '/'}")
+            out[k] = _plain(v, budget, on_path, f"{where}/{k}")
+        return out
     if isinstance(value, list):
-        return [_plain(v) for v in value]
+        return [_plain(v, budget, on_path, f"{where}/{i}") for i, v in enumerate(value)]
     return value
 
 
@@ -70,7 +92,12 @@ def _parse_mapping(text: str, rel: str, findings: list[Finding], what: str = "fi
     if not isinstance(data, dict):
         findings.append(error("E_NOT_MAPPING", rel, f"The {what} must be a YAML mapping, not a {type(data).__name__}."))
         return None
-    return _plain(data)
+    try:
+        return _plain(data)
+    except (_BadYaml, RecursionError) as exc:
+        why = str(exc) if isinstance(exc, _BadYaml) else "aliases are nested too deeply"
+        findings.append(error("E_YAML", rel, f"The {what} cannot be used: {why}."))
+        return None
 
 
 def _read_text(path: Path, rel: str, findings: list[Finding]) -> str | None:
@@ -113,35 +140,58 @@ def _regular_file(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
-def _real_dirs(path: Path) -> list[Path]:
+def _symlink(root: Path, path: Path, findings: list[Finding]) -> None:
+    findings.append(error("E_SYMLINK", path.relative_to(root).as_posix(),
+                          "This is a symlink; symlinks in a factory tree are not followed, so it was not read."))
+
+
+def _ignored(root: Path, path: Path, expected: str, findings: list[Finding]) -> None:
+    findings.append(warning("W_IGNORED", path.relative_to(root).as_posix(), f"Not read: expected {expected}."))
+
+
+def _entries(root: Path, path: Path, findings: list[Finding]) -> list[Path]:
+    """Visible entries of a directory, sorted; symlinks are reported and left out."""
     if not path.is_dir() or path.is_symlink():
         return []
-    return sorted(p for p in path.iterdir() if p.is_dir() and not p.is_symlink())
+    out = []
+    for p in sorted(path.iterdir()):
+        if p.name.startswith("."):
+            continue
+        if p.is_symlink():
+            _symlink(root, p, findings)
+        else:
+            out.append(p)
+    return out
 
 
-def _real_files(path: Path, suffix: str) -> list[Path]:
-    if not path.is_dir() or path.is_symlink():
-        return []
-    return sorted(p for p in path.iterdir() if p.suffix == suffix and _regular_file(p))
-
-
-def _skills(root: Path, base: Path) -> list[tuple[str, str]]:
+def _skills(root: Path, base: Path, findings: list[Finding]) -> list[tuple[str, str]]:
     """Every folder at or below base (not following symlinks) that contains a SKILL.md."""
     found = []
     if not base.is_dir() or base.is_symlink():
         return found
     for dirpath, dirnames, _ in os.walk(base, followlinks=False):
         here = Path(dirpath)
+        for d in [d for d in dirnames if (here / d).is_symlink()]:
+            _symlink(root, here / d, findings)
         dirnames[:] = sorted(d for d in dirnames if not (here / d).is_symlink())
-        if here != base and _regular_file(here / "SKILL.md"):
+        if here != base and (here / "SKILL.md").is_symlink():
+            _symlink(root, here / "SKILL.md", findings)
+        elif here != base and _regular_file(here / "SKILL.md"):
             found.append((here.name, here.relative_to(root).as_posix()))
     return sorted(found)
 
 
 def _folder_docs(root: Path, folder: str, filename: str, findings: list[Finding]) -> dict[str, Doc]:
     docs = {}
-    for d in _real_dirs(root / folder):
-        if _regular_file(d / filename):
+    for d in _entries(root, root / folder, findings):
+        target = d / filename
+        if not d.is_dir():
+            _ignored(root, d, f"a folder containing {filename}", findings)
+        elif target.is_symlink():
+            _symlink(root, target, findings)
+        elif not _regular_file(target):
+            _ignored(root, d, f"{folder}/{d.name}/{filename}", findings)
+        else:
             doc = _load_markdown(root, f"{folder}/{d.name}/{filename}", findings)
             if doc is not None:
                 docs[d.name] = doc
@@ -150,7 +200,10 @@ def _folder_docs(root: Path, folder: str, filename: str, findings: list[Finding]
 
 def _file_docs(root: Path, folder: str, findings: list[Finding]) -> dict[str, Doc]:
     docs = {}
-    for f in _real_files(root / folder, ".yaml"):
+    for f in _entries(root, root / folder, findings):
+        if f.suffix != ".yaml" or not f.is_file():
+            _ignored(root, f, "a .yaml file", findings)
+            continue
         doc = _load_yaml(root, f.relative_to(root).as_posix(), findings)
         if doc is not None:
             docs[f.stem] = doc
@@ -159,6 +212,8 @@ def _file_docs(root: Path, folder: str, findings: list[Finding]) -> dict[str, Do
 
 def load_tree(root: Path) -> tuple[FactoryTree, list[Finding]]:
     root = Path(root)
+    if root.is_dir() and (root / "factory.yaml").is_symlink():
+        raise NotAFactory(root, "factory.yaml is a symlink, which is not followed")
     if not root.is_dir() or not _regular_file(root / "factory.yaml"):
         raise NotAFactory(root)
     findings: list[Finding] = []
@@ -168,19 +223,27 @@ def load_tree(root: Path) -> tuple[FactoryTree, list[Finding]]:
     tree.runners = _file_docs(root, "runners", findings)
     tree.webhooks = _file_docs(root, "webhooks", findings)
     tree.scorers = _folder_docs(root, "scorers", "scorer.md", findings)
-    for d in _real_dirs(root / "benchmarks"):
-        if _regular_file(d / "suite.yaml"):
+    for d in _entries(root, root / "benchmarks", findings):
+        if not d.is_dir():
+            _ignored(root, d, "a benchmark suite folder", findings)
+            continue
+        if (d / "suite.yaml").is_symlink():
+            _symlink(root, d / "suite.yaml", findings)
+        elif _regular_file(d / "suite.yaml"):
             doc = _load_yaml(root, f"benchmarks/{d.name}/suite.yaml", findings)
             if doc is not None:
                 tree.suites[d.name] = doc
+        else:
+            _ignored(root, d, f"benchmarks/{d.name}/suite.yaml", findings)
         task_docs = _file_docs(root, f"benchmarks/{d.name}/tasks", findings)
         if task_docs or (d / "tasks").is_dir():
             tree.tasks[d.name] = task_docs
-    shared = _skills(root, root / "skills")
+    shared = _skills(root, root / "skills", findings)
     tree.skill_paths[""] = shared
     tree.shared_skills = [name for name, _ in shared]
-    for d in _real_dirs(root / "workers"):
-        own = _skills(root, d / "skills")
+    for name in tree.workers:
+        d = root / "workers" / name
+        own = _skills(root, d / "skills", findings)
         if own:
             tree.skill_paths[d.name] = own
             tree.worker_skills[d.name] = [name for name, _ in own]

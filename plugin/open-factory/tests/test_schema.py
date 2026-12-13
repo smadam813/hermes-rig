@@ -52,3 +52,13 @@ class SchemaValidation(TmpDirMixin, unittest.TestCase):
                 self.assertEqual([(x.code, x.path) for x in f], [("E_SCHEMA_VERSION", "factory.yaml")])
                 self.assertIn("v1alpha1", f[0].message)
                 self.assertIn("0.1", f[0].message)
+
+
+class UnquotedVersion(TmpDirMixin, unittest.TestCase):
+    def test_unquoted_version_is_ordinary_schema_error_with_hint(self):
+        root = make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY.replace('"0.1"', "0.1") + "bogus: 1\n"})
+        f = validate_schemas(load_tree(root)[0])
+        self.assertEqual([x.code for x in f], ["E_SCHEMA", "E_SCHEMA"])
+        version = [x.message for x in f if x.message.startswith("/schemaVersion")]
+        self.assertEqual(len(version), 1)
+        self.assertIn("quotes", version[0])

@@ -56,8 +56,8 @@ def _validate(args: argparse.Namespace) -> int:
         return 2
     try:
         v = validate_path(Path(args.path), settings=settings, allow_unenforced=args.allow_unenforced)
-    except NotAFactory:
-        print(f"Not a factory: {args.path} (no factory.yaml found)", file=sys.stderr)
+    except NotAFactory as exc:
+        print(f"Not a factory: {args.path} ({exc.reason})", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps({"ok": v.ok, "findings": [

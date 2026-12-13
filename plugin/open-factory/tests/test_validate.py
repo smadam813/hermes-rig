@@ -101,3 +101,29 @@ class ValidateCommand(TmpDirMixin, unittest.TestCase):
             with self.subTest(d.name):
                 v = validate_path(d, settings={"model_map": {"default": "m"}})
                 self.assertLessEqual({f.code for f in v.findings if f.severity == "error"}, {"E_NETWORK_POLICY"})
+
+
+class ReviewFixesCli(TmpDirMixin, unittest.TestCase):
+    def test_bad_keys_and_aliases_never_traceback(self):
+        for text in ("1: x\n", "x-a: &a [*a]\n"):
+            with self.subTest(text):
+                code, out, err = run_cli(["validate", str(make_tree(self.tmp, {"factory.yaml": text}))])
+                self.assertEqual(code, 1)
+                self.assertIn("factory.yaml", out)
+                self.assertEqual(err, "")
+
+    def test_symlinked_worker_fails_validation(self):
+        root = make_tree(self.tmp)
+        (root / "workers" / "dev").mkdir()
+        (root / "workers" / "dev" / "worker.md").symlink_to(root / "workers" / "foreman" / "worker.md")
+        code, out, _ = run_cli(["validate", str(root)])
+        self.assertEqual(code, 1)
+        self.assertIn("workers/dev/worker.md", out)
+
+    def test_symlinked_factory_yaml_message(self):
+        real = make_tree(self.tmp)
+        other = make_tree(self.tmp, {"factory.yaml": None})
+        (other / "factory.yaml").symlink_to(real / "factory.yaml")
+        code, _, err = run_cli(["validate", str(other)])
+        self.assertEqual(code, 2)
+        self.assertIn("symlink", err)

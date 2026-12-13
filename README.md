@@ -84,6 +84,8 @@ The report sorts everything into three groups:
   substitutions (every model is mapped to the local one by `model_map` in
   `rig/config/open-factory.yaml`), harnesses, runners, secrets, MCP servers, integrations,
   cloud providers, webhooks, non-schedule triggers, benchmarks and deferred repositories.
+  Files the validator did not read (for example `webhooks/x.yml` or a worker folder
+  without `worker.md`) are listed here too; symlinks are never followed and are refused.
 - **Honoured:** workers, skills, the blueprint, schedule automations and scorers.
 
 The last line is `OK: <name> can be applied.` or `FAILED: <N> problem(s) must be fixed.`

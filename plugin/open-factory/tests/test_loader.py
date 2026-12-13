@@ -87,7 +87,10 @@ class LoadTree(TmpDirMixin, unittest.TestCase):
         (root / "workers" / "linked").symlink_to(root / "workers" / "foreman")
         (root / "workers" / "real").mkdir()
         (root / "workers" / "real" / "worker.md").symlink_to(root / "workers" / "foreman" / "worker.md")
-        self.assertEqual(list(load_tree(root)[0].workers), ["foreman"])
+        tree, findings = load_tree(root)
+        self.assertEqual(list(tree.workers), ["foreman"])
+        self.assertEqual(sorted((f.code, f.path) for f in findings),
+                         [("E_SYMLINK", "workers/linked"), ("E_SYMLINK", "workers/real/worker.md")])
 
     def test_every_example_loads_without_findings(self):
         self.assertGreaterEqual(len(example_dirs()), 20)
@@ -100,3 +103,59 @@ class LoadTree(TmpDirMixin, unittest.TestCase):
         for d in example_dirs(EXAMPLES_V1ALPHA1):
             with self.subTest(d.name):
                 self.assertEqual(load_tree(d)[1], [])
+
+
+class ReviewFixes(TmpDirMixin, unittest.TestCase):
+    def test_non_string_keys_are_a_finding(self):
+        root = make_tree(self.tmp, {"workers/w/worker.md": "---\n2024: notes\n---\nx\n",
+                                    "runners/r.yaml": "null: x\n"})
+        tree, findings = load_tree(root)
+        self.assertEqual(sorted((f.code, f.path) for f in findings),
+                         [("E_YAML", "runners/r.yaml"), ("E_YAML", "workers/w/worker.md")])
+        self.assertNotIn("w", tree.workers)
+
+    def test_recursive_alias_is_a_finding(self):
+        root = make_tree(self.tmp, {"runners/r.yaml": "x-a: &a [*a]\n"})
+        self.assertEqual([(f.code, f.path) for f in load_tree(root)[1]], [("E_YAML", "runners/r.yaml")])
+
+    def test_alias_bomb_is_a_finding_not_a_hang(self):
+        lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+        for i in range(1, 10):
+            lines.append(f"a{i}: &a{i} [" + ", ".join([f"*a{i-1}"] * 10) + "]")
+        root = make_tree(self.tmp, {"runners/r.yaml": "x-bomb:\n" + "\n".join("  " + l for l in lines) + "\n"})
+        self.assertEqual([(f.code, f.path) for f in load_tree(root)[1]], [("E_YAML", "runners/r.yaml")])
+
+    def test_shared_alias_within_budget_is_fine(self):
+        root = make_tree(self.tmp, {"runners/r.yaml": "x-a: &a {k: v}\nx-b: *a\nplatform: {linux: {dockerImage: i}}\n"})
+        tree, findings = load_tree(root)
+        self.assertEqual(findings, [])
+        self.assertEqual(tree.runners["r"].data["x-b"], {"k": "v"})
+
+    def test_skipped_entries_are_reported(self):
+        root = make_tree(self.tmp, {"workers/empty/notes.txt": "x", "webhooks/hook.yml": "secretName: S\n",
+                                    "runners/r.yml": "x: 1\n", "automations/a/automation.markdown": "x",
+                                    "scorers/s/README.md": "x", "benchmarks/b/tasks/t.yaml": "title: T\n",
+                                    "runners/.gitkeep": ""})
+        (root / "workers" / "dev").mkdir()
+        (root / "workers" / "dev" / "worker.md").symlink_to(root / "workers" / "foreman" / "worker.md")
+        (root / "workers" / "linked").symlink_to(root / "workers" / "foreman")
+        findings = load_tree(root)[1]
+        got = sorted((f.code, f.path) for f in findings)
+        self.assertEqual(got, [
+            ("E_SYMLINK", "workers/dev/worker.md"),
+            ("E_SYMLINK", "workers/linked"),
+            ("W_IGNORED", "automations/a"),
+            ("W_IGNORED", "benchmarks/b"),
+            ("W_IGNORED", "runners/r.yml"),
+            ("W_IGNORED", "scorers/s"),
+            ("W_IGNORED", "webhooks/hook.yml"),
+            ("W_IGNORED", "workers/empty"),
+        ])
+
+    def test_symlinked_factory_yaml_has_its_own_message(self):
+        real = make_tree(self.tmp)
+        other = make_tree(self.tmp, {"factory.yaml": None})
+        (other / "factory.yaml").symlink_to(real / "factory.yaml")
+        with self.assertRaises(NotAFactory) as cm:
+            load_tree(other)
+        self.assertIn("symlink", cm.exception.reason)

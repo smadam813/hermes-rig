@@ -48,6 +48,8 @@ def _doc_findings(doc: Doc, kind: str) -> list[tuple[str, str, Finding]]:
             err = best_match(err.context) or err
         message = err.message if len(err.message) <= MAX_MESSAGE else err.message[:MAX_MESSAGE - 1] + "…"
         pointer = _pointer(err.absolute_path)
+        if kind == "factory" and pointer == "/schemaVersion" and str(doc.data.get("schemaVersion")) == SPEC_VERSION:
+            message = f'must be the string "{SPEC_VERSION}"; put it in quotes: schemaVersion: "{SPEC_VERSION}"'
         out.append((doc.path, pointer, error("E_SCHEMA", doc.path, f"{pointer}: {message}")))
     return out
 
@@ -56,8 +58,8 @@ def _version_finding(tree: FactoryTree) -> Finding | None:
     if tree.factory is None or "schemaVersion" not in tree.factory.data:
         return None
     version = tree.factory.data["schemaVersion"]
-    if version == SPEC_VERSION or not isinstance(version, (str, int, float)):
-        return None
+    if version == SPEC_VERSION or not isinstance(version, (str, int, float)) or str(version) == SPEC_VERSION:
+        return None   # an unquoted 0.1 is an ordinary schema error (see _doc_findings), not another dialect
     hint = (" This looks like a Warp Factories v1alpha1 tree, a different dialect; translate it to 0.1 first."
             if str(version) == "v1alpha1" else "")
     return error("E_SCHEMA_VERSION", "factory.yaml",
@@ -86,4 +88,5 @@ def validate_schemas(tree: FactoryTree) -> list[Finding]:
     found = []
     for doc, kind in pairs:
         found += _doc_findings(doc, kind)
-    return [f for _, _, f in sorted(found, key=lambda t: (t[0], t[1], t[2].message))]
+    unique = {(path, pointer, f.message): f for path, pointer, f in found}   # several validators, one message
+    return [unique[k] for k in sorted(unique)]
