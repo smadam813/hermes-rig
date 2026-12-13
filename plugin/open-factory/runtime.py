@@ -72,6 +72,15 @@ class _GateOpened:
     question: str
 
 
+@dataclass
+class _Spawned:
+    """A spawn assignment was stored; the board must still get its task (store first, board second)."""
+    run_id: str
+    assignment_id: int
+    caller_task: str
+    worker: str
+
+
 class Runtime:
     def __init__(self, store: Store, board, settings: dict, now: Callable[[], float] = time.time):
         self.store, self.board, self.settings, self.now = store, board, settings, now
@@ -170,7 +179,7 @@ class Runtime:
             options = engine.options(bp, engine.from_json(run["frames"])) if a["kind"] == "route" else []
             body = task_body(run=run, factory_name=compiled.name, kind=a["kind"], stage=stage, options=options,
                              history=history, note=a["note"])
-            title = task_title(run_id, a["kind"], a["stage"], run["request"])
+            title = task_title(run_id, a["kind"], a["stage"], run["request"], worker=a["worker"], prompt=a["note"])
             task_id = self.board.create_task(run["board"], title=title, body=body,
                                              assignee=compiled.profiles[a["worker"]], workdir=run["workdir"],
                                              key=f"of:{run_id}:{a['id']}", parent=a["after_task"])
@@ -208,7 +217,8 @@ class Runtime:
         if a["state"] == "handed_off":
             return {**out, "mode": "complete", "instructions": prompts.complete_instructions(bool(a["final"]))}
         if a["kind"] not in ("work", "route"):
-            return {**out, "mode": "single", "instructions": prompts.single_instructions()}
+            return {**out, "mode": "single", "can_spawn": self._spawnable(compiled, a["worker"]),
+                    "instructions": prompts.single_instructions()}
         bp = compiled.blueprint
         frames = engine.from_json(run["frames"])
         top = frames[-1]
@@ -266,6 +276,59 @@ class Runtime:
                 to: str | None = None, reason: str | None = None, gates: dict | None = None) -> dict:
         return self._tool(task_id, profile, lambda c, run, a, compiled: self._advance(
             c, run, a, compiled, outputs=outputs, to=to, reason=reason, gates=gates))
+
+    @staticmethod
+    def _spawnable(compiled, caller: str) -> list[str]:
+        """The workers `caller` may start with factory_spawn (SPEC 5.2 spawnableBy); never itself."""
+        allowed = []
+        for name, w in compiled.resolved.workers.items():
+            if name == caller:
+                continue
+            if w.spawnable_by is None:
+                ok = compiled.resolved.workers[caller].role == "foreman"
+            else:
+                ok = caller in w.spawnable_by
+            if ok:
+                allowed.append(name)
+        return allowed
+
+    def spawn(self, task_id: str | None, profile: str | None, worker: str | None, prompt: str | None) -> dict:
+        """The factory_spawn tool: start another worker on a task, in a factory without a blueprint."""
+        result = self._tool(task_id, profile, lambda c, run, a, compiled: self._spawn(
+            c, run, a, compiled, worker, prompt))
+        if not isinstance(result, _Spawned):
+            return result
+        try:
+            return self._start_spawned(result)
+        except Exception as exc:  # a tool handler never raises
+            return _internal(exc)
+
+    def _spawn(self, c, run, a, compiled, worker, prompt):
+        if compiled.blueprint is not None:
+            return prompts.rejection("has_blueprint")
+        allowed = self._spawnable(compiled, a["worker"])
+        if worker not in compiled.resolved.workers:
+            return prompts.rejection("unknown_worker", worker=worker, allowed=allowed)
+        if worker not in allowed:
+            return prompts.rejection("not_spawnable", worker=worker, allowed=allowed)
+        if not (prompt or "").strip():
+            return prompts.rejection("prompt_required")
+        aid = insert(c, "assignments", run_id=run["id"], kind="spawn", worker=worker, scope="", stage="",
+                     state="pending", after_task=None, note=prompt, created_at=self.now())
+        event(c, run["id"], "worker_spawned", task=a["task_id"], worker=worker)
+        return _Spawned(run["id"], aid, a["task_id"], worker)
+
+    def _start_spawned(self, spawned: _Spawned) -> dict:
+        """Create the child's task, then link it so its result reaches the caller's context."""
+        self.materialize(spawned.run_id)
+        with self.store.tx() as c:
+            child = one(c, "SELECT task_id FROM assignments WHERE id=?", spawned.assignment_id)["task_id"]
+            board = one(c, "SELECT board FROM runs WHERE id=?", spawned.run_id)["board"]
+        if child is None:
+            raise RunError("unknown_run", f"The task for {spawned.worker} was not created.")
+        self.board.link(board, child, spawned.caller_task)
+        return {"result": "spawned", "task": child, "worker": spawned.worker,
+                "instructions": prompts.spawned_instructions(spawned.worker)}
 
     def open_gate(self, task_id: str | None, profile: str | None, gate: str, question: str | None) -> dict:
         """The factory_gate tool: open a gate on the current stage early, or ask a follow-up after an answer."""

@@ -100,7 +100,7 @@ class Tools(TmpDirMixin, unittest.TestCase):
             r = json.loads(tools.handle("factory_status", {}))
         self.assertEqual(r["error"], "internal")
 
-    def test_register_registers_three_tools_in_the_toolset(self):
+    def test_register_registers_four_tools_in_the_toolset(self):
         calls = []
 
         class Ctx:
@@ -108,7 +108,7 @@ class Tools(TmpDirMixin, unittest.TestCase):
                 calls.append(kw)
 
         tools.register(Ctx())
-        self.assertEqual([c["name"] for c in calls], ["factory_status", "factory_advance", "factory_gate"])
+        self.assertEqual([c["name"] for c in calls], ["factory_status", "factory_advance", "factory_gate", "factory_spawn"])
         for c in calls:
             self.assertEqual(c["toolset"], "open_factory")
             self.assertEqual(c["schema"]["name"], c["name"])

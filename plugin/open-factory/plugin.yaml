@@ -6,3 +6,4 @@ provides_tools:
   - factory_status
   - factory_advance
   - factory_gate
+  - factory_spawn

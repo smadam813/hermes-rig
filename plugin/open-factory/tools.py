@@ -55,6 +55,20 @@ SCHEMAS: dict[str, dict] = {
             "required": ["gate"],
         },
     },
+    "factory_spawn": {
+        "name": "factory_spawn",
+        "description": "Start another worker on a task of its own, in a factory that has no blueprint. Its "
+                       "result reaches you when you wait for it with kanban_block.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "worker": {**_TEXT, "description": "The worker to start, as factory_status lists it under "
+                                                   "`can_spawn`."},
+                "prompt": {**_TEXT, "description": "What the worker should do."},
+            },
+            "required": ["worker", "prompt"],
+        },
+    },
 }
 
 
@@ -74,6 +88,8 @@ def _call(name: str, args: dict, rt) -> dict:
                           reason=_text(args.get("reason")), gates=args.get("gates"))
     if name == "factory_gate":
         return rt.open_gate(task, profile, _text(args.get("gate")), _text(args.get("question")))
+    if name == "factory_spawn":
+        return rt.spawn(task, profile, _text(args.get("worker")), _text(args.get("prompt")))
     raise KeyError(f"unknown factory tool {name}")
 
 

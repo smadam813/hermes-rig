@@ -12,8 +12,10 @@ def _cut(text: str) -> str:
     return text if len(text) <= MAX_OUTPUT_CHARS else text[:MAX_OUTPUT_CHARS] + TRUNCATED
 
 
-def task_title(run_id: str, kind: str, stage: str, request: str = "") -> str:
-    """`stage` is the stage worked on or left; for kind "single" the request supplies the title."""
+def task_title(run_id: str, kind: str, stage: str, request: str = "", worker: str = "", prompt: str = "") -> str:
+    """`stage` is the stage worked on or left; "single" takes its title from the request, "spawn" from the prompt."""
+    if kind == "spawn":
+        return f"{run_id} · {worker}: {' '.join((prompt or '').split())[:50]}"
     if kind == "work":
         return f"{run_id} · {stage}"
     if kind == "route":
@@ -48,7 +50,9 @@ def task_body(*, run, factory_name: str, kind: str, stage: Stage | None, options
     out = [f"This task is part of Open Factory run `{run['id']}` of factory `{factory_name}`. "
            "The first thing to do is call the tool `factory_status`.", "",
            "## Request", "", run["request"], ""]
-    if note:
+    if note and kind == "spawn":
+        out += ["## Your task", "", note, ""]
+    elif note:
         out += ["## Note", "", note, ""]
     if kind == "work" and stage is not None:
         out += [f"## Stage: {stage.name}", ""]
@@ -62,7 +66,7 @@ def task_body(*, run, factory_name: str, kind: str, stage: Stage | None, options
         out += ["## Choose the next stage", ""]
         out += [f"- `{e.to}`: {e.when}" if e.when else f"- `{e.to}`" for e in options]
         out.append("")
-    if kind != "single":
+    if kind not in ("single", "spawn"):
         out += _history(history)
     return "\n".join(out).rstrip() + "\n"
 
@@ -100,6 +104,13 @@ def rejection(code: str, **detail) -> dict:
                      "and call no more tools.",
         "no_stage": "This task is not working on a stage, so it has no gate to open; carry on with what "
                     "factory_status says.",
+        "has_blueprint": "This factory has a blueprint, which decides who works when; factory_spawn is not "
+                         "available. Carry on with what factory_status says.",
+        "unknown_worker": f"`{detail.get('worker')}` is not a worker of this factory; you may spawn: "
+                          f"{_targets(detail.get('allowed', []))}.",
+        "not_spawnable": f"You may not spawn `{detail.get('worker')}`; you may spawn: "
+                         f"{_targets(detail.get('allowed', []))}.",
+        "prompt_required": "Call factory_spawn again with `prompt` saying what the worker should do.",
         "unknown_gate": f"`{detail.get('gate')}` is not a gate on this stage; the stage's gates are: "
                         f"{_targets(detail.get('declared', []))}.",
     }
@@ -133,6 +144,11 @@ def route_instructions() -> str:
 
 def single_instructions() -> str:
     return "Do what the request asks. When it is done, call kanban_complete with a summary of what you did."
+
+
+def spawned_instructions(worker: str) -> str:
+    return (f"Worker `{worker}` has been started on a new task. To wait for its result, call kanban_block with "
+            "kind `dependency`; this task will be run again with the result in its context.")
 
 
 def complete_instructions(final: bool) -> str:
