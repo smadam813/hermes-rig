@@ -109,6 +109,10 @@ class BoardCommands(unittest.TestCase):
                           "--script", "of-demo.tick.sh", "--timezone", "UTC", "--deliver", "local",
                           "--", "0 9 * * 1"])
 
+    def test_cron_create_finds_the_id_after_a_banner_line(self):
+        run = Recorder((0, "hermes 1.2.3 (some banner)\nCreated job: d7b9f5755386\n  Name: n\n", ""))
+        self.assertEqual(Board(run).cron_create("n", "0 9 * * 1", "n.sh"), "d7b9f5755386")
+
     def test_cron_create_failure_carries_stdout(self):
         run = Recorder((1, "Failed to create job: Invalid cron expression '61 9 * * 1': out of range\n", ""))
         with self.assertRaises(BoardError) as caught:
@@ -150,18 +154,17 @@ class BoardCommands(unittest.TestCase):
         self.assertNotIn("--model", run.calls[0][0])
 
     def test_fakeboard_crons(self):
-        from board import BoardError as BE
         fake = FakeBoard()
         fake.cron_fail["61 9 * * 1"] = "Failed: out of range"
         a = fake.cron_create("n1", "0 9 * * 1", "n1.sh")
         b = fake.cron_create("n2", "every 1h", "n2.sh")
         self.assertEqual((a, b), ("c1", "c2"))
-        with self.assertRaises(BE):
+        with self.assertRaises(BoardError):
             fake.cron_create("n3", "61 9 * * 1", "n3.sh")
         self.assertEqual(fake.cron_jobs(), [("c1", "n1"), ("c2", "n2")])
         fake.cron_remove("c1")
         self.assertEqual(fake.cron_jobs(), [("c2", "n2")])
-        with self.assertRaises(BE):
+        with self.assertRaises(BoardError):
             fake.cron_remove("c1")
         self.assertEqual(fake.crons["c2"], {"name": "n2", "schedule": "every 1h", "script": "n2.sh"})
         t = fake.create_task("b", title="T", body="", assignee="a", workdir="/w", key="k", model="m1")

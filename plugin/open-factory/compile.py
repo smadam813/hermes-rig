@@ -284,8 +284,8 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in jobs]
     compiled = Compiled(slug=slug, name=resolved.name, board=board_slug, source=str(path.resolve()),
                         applied_at=time.time(), profiles=names, models=models, repos=repo_paths,
-                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=schedules, blueprint=v.blueprint, resolved=resolved,
-                        tree=tree)
+                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=schedules,
+                        blueprint=v.blueprint, resolved=resolved, tree=tree)
     data = {k: val for k, val in asdict(compiled).items() if k not in ("tree_dir", "blueprint", "resolved", "tree")}
     tmp = factory_dir / "compiled.json.tmp"
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")

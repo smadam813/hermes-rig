@@ -56,15 +56,15 @@ class Automations(TmpDirMixin, unittest.TestCase):
         self.assertEqual([j.name for j in jobs], ["of-demo.ok"])
         self.assertEqual(sorted(f.code for f in findings),
                          ["I_AUTOMATION_DISABLED", "W_NOT_ENFORCED", "W_NOT_ENFORCED"])
-        by_code = {f.message.split("'")[1]: f for f in findings}
-        self.assertEqual(set(by_code), {"off", "blank", "fast"})
-        self.assertEqual(by_code["off"].message,
+        by_automation = {f.message.split("'")[1]: f for f in findings}
+        self.assertEqual(set(by_automation), {"off", "blank", "fast"})
+        self.assertEqual(by_automation["off"].message,
                          "Automation 'off' is disabled (enabled: false): no job is scheduled.")
-        self.assertIn("has no body", by_code["blank"].message)
-        self.assertEqual(by_code["fast"].message,
+        self.assertIn("has no body", by_automation["blank"].message)
+        self.assertEqual(by_automation["fast"].message,
                          "Automation 'fast' schedule '@every 90s' cannot be expressed as a Hermes cron job: "
                          "no job is scheduled for it.")
-        self.assertEqual(by_code["fast"].path, "automations/fast/automation.md")
+        self.assertEqual(by_automation["fast"].path, "automations/fast/automation.md")
 
     def test_plan_refuses_clashing_job_names(self):
         tree = self.tree({"Night Run": automation(cron("@hourly")), "night-run": automation(cron("@daily"))})
@@ -108,6 +108,12 @@ class Automations(TmpDirMixin, unittest.TestCase):
         self.assertEqual(shlex.split(text.splitlines()[-1]),
                          ["exec", "hermes", "factory", "run", "demo", "--automation", "it's a PR sweep"])
 
+    def test_script_text_quotes_spaces_and_double_quotes(self):
+        name = 'GitHub "PR" labeled'
+        text = automations.script_text("demo", name)
+        self.assertEqual(shlex.split(text.splitlines()[-1]),
+                         ["exec", "hermes", "factory", "run", "demo", "--automation", name])
+
     def _seeded(self):
         board, scripts = FakeBoard(), self.tmp / "scripts"
         for name in ("of-demo.old", "of-demo.nightly", "of-demo.nightly", "of-demo2.keep", "other"):
@@ -130,6 +136,15 @@ class Automations(TmpDirMixin, unittest.TestCase):
         script = scripts / "of-demo.nightly.sh"
         self.assertTrue(script.stat().st_mode & 0o100)
         self.assertEqual(script.read_text(), automations.script_text("demo", "nightly"))
+
+    def test_sync_twice_leaves_exactly_those_jobs_and_scripts(self):
+        board, scripts = self._seeded()
+        for _ in range(2):
+            automations.sync(self._jobs(), factory_slug="demo", board=board, scripts_dir=scripts)
+        self.assertEqual(sorted(j["name"] for j in board.crons.values()),
+                         ["of-demo.nightly", "of-demo.nightly.main", "of-demo2.keep", "other"])
+        self.assertEqual({p.name for p in scripts.iterdir()}, {"of-demo.nightly.sh", "of-demo2.keep.sh", "notes.txt"})
+        self.assertEqual((scripts / "of-demo.nightly.sh").read_text(), automations.script_text("demo", "nightly"))
 
     def test_sync_with_no_jobs_only_clears(self):
         board, scripts = self._seeded()
@@ -180,6 +195,14 @@ class Launches(TmpDirMixin, unittest.TestCase):
     def test_launch_for_a_stage(self):
         self.assertEqual(self.launch("review-now"),
                          automations.Launch("Review the latest change.", None, "review", None, None, ()))
+
+    def test_launch_for_a_factory_with_no_foreman(self):
+        from types import SimpleNamespace as NS
+        compiled = NS(name="demo", resolved=NS(workers={"w": NS(role="worker")},
+                                               automations={"a": (None, {}, "Do it.")}))
+        with self.assertRaises(RuntimeError) as caught:
+            automations.launch(compiled, "a", self.settings)
+        self.assertEqual(str(caught.exception), "factory 'demo' has no foreman")
 
     def test_launch_unknown_and_empty(self):
         with self.assertRaises(KeyError):

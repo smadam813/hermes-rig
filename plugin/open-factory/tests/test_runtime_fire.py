@@ -62,6 +62,13 @@ class Fire(TmpDirMixin, unittest.TestCase):
         first = self.assignments(run_id)[0]
         self.assertEqual((first["stage"], first["worker"]), ("review", "auditor"))
         self.assertIsNone(self.task_of(first)["model"])
+        result = self.rt.advance(first["task_id"], "of-demo-auditor", to="end", outputs="reviewed")
+        self.assertEqual(result["result"], "run_complete")
+        self.fake.finish(first["task_id"])
+        self.rt.task_completed(first["task_id"])
+        found = self.assignments(run_id)
+        self.assertEqual([(a["stage"], a["worker"]) for a in found], [("review", "auditor")])
+        self.assertEqual(self.run_row(run_id)["status"], "done")
 
     def test_only_the_target_workers_tasks_get_the_model(self):
         run_id = self.rt.fire("demo", "tune")
@@ -136,6 +143,15 @@ class Fire(TmpDirMixin, unittest.TestCase):
         with self.assertRaises(RunError) as caught:
             self.rt.start_run("demo", "x", "review", worker="auditor")
         self.assertEqual(caught.exception.code, "unknown_stage")
+        with self.store.read() as c:
+            self.assertEqual(rows(c, "SELECT * FROM runs"), [])
+        runs_dir = Path(self.rt.settings["workspaces_root"]) / "runs"
+        self.assertEqual(list(runs_dir.iterdir()) if runs_dir.exists() else [], [])
+
+    def test_start_run_model_without_model_worker_is_refused_before_anything_is_written(self):
+        with self.assertRaises(ValueError) as caught:
+            self.rt.start_run("demo", "x", model="other-model")
+        self.assertEqual(str(caught.exception), "model needs model_worker")
         with self.store.read() as c:
             self.assertEqual(rows(c, "SELECT * FROM runs"), [])
         runs_dir = Path(self.rt.settings["workspaces_root"]) / "runs"

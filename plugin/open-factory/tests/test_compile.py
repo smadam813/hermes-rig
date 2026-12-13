@@ -6,6 +6,7 @@ from unittest import mock
 
 import compile as compiler
 import paths
+from board import BoardError
 from helpers import TmpDirMixin, apply_tree, example_dirs, make_tree
 from store import Store, insert
 
@@ -28,7 +29,7 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         compiled, board, store, settings = apply_tree(self, _tree(self, _nightly()))
         self.assertEqual(list(board.crons.values()), [
             {"name": "of-demo.nightly.main", "schedule": "0 2 * * *", "script": "of-demo.nightly.sh"}])
-        self.assertTrue((paths.hermes_root() / "scripts" / "of-demo.nightly.sh").exists())
+        self.assertTrue((paths.scripts_dir() / "of-demo.nightly.sh").exists())
         want = [{"job": "of-demo.nightly.main", "automation": "nightly", "schedule": "0 2 * * *"}]
         self.assertEqual(compiled.schedules, want)
         on_disk = json.loads((paths.factories_dir() / "demo" / "compiled.json").read_text())
@@ -39,14 +40,24 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         board.crons["hand"] = {"name": "of-demo.nightly.main", "schedule": "0 2 * * *", "script": "x.sh"}
         compiler.apply(_tree(self, _nightly("weekly")), settings=settings, board=board, store=store)
         self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.weekly.main"])
-        scripts = sorted(p.name for p in (paths.hermes_root() / "scripts").glob("of-demo.*.sh"))
+        scripts = sorted(p.name for p in (paths.scripts_dir()).glob("of-demo.*.sh"))
         self.assertEqual(scripts, ["of-demo.weekly.sh"])
+
+    def test_reapply_with_the_automation_disabled_or_removed_leaves_nothing(self):
+        disabled = {"automations/nightly/automation.md": _nightly()["automations/nightly/automation.md"].replace(
+            "---\ntriggers", "---\nenabled: false\ntriggers", 1)}
+        for second in (disabled, {}):
+            with self.subTest(second=sorted(second)):
+                compiled, board, store, settings = apply_tree(self, _tree(self, _nightly()))
+                self.assertEqual(len(board.crons), 1)
+                compiler.apply(_tree(self, second), settings=settings, board=board, store=store)
+                self.assertEqual([j for j in board.crons.values() if j["name"].startswith("of-demo.")], [])
+                self.assertEqual(list(paths.scripts_dir().glob("of-demo.*.sh")), [])
 
     def test_apply_with_a_refused_schedule_keeps_the_factory(self):
         root = _tree(self, _nightly())
         compiled, board, store, settings = apply_tree(self, _tree(self))
         board.cron_fail = {"0 2 * * *": "Invalid cron expression"}
-        from board import BoardError
         with self.assertRaises(BoardError):
             compiler.apply(root, settings=settings, board=board, store=store)
         self.assertEqual([d["slug"] for d in compiler.list_compiled()], ["demo"])
@@ -58,7 +69,7 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         compiled, board, store, settings = apply_tree(self, _tree(self, _nightly()))
         compiler.remove("demo", board=board, store=store)
         self.assertEqual([j for j in board.crons.values() if j["name"].startswith("of-demo.")], [])
-        self.assertEqual(list((paths.hermes_root() / "scripts").glob("of-demo.*.sh")), [])
+        self.assertEqual(list((paths.scripts_dir()).glob("of-demo.*.sh")), [])
 
     def test_old_compiled_json_without_schedules_loads(self):
         apply_tree(self, _tree(self, _nightly()))
@@ -153,7 +164,6 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
             self.assertFalse((paths.factories_dir() / "demo" / "compiled.json").exists())
 
     def test_failed_apply_can_be_retried(self):
-        from board import BoardError
         from helpers import FakeBoard, make_hermes_root, plugin_env
         root = _tree(self)
         settings = {"model_map": {"default": "m"}, "workspaces_root": str(self.tmp / "w")}

@@ -12,7 +12,7 @@ ACTOR = "open-factory"
 
 _JOB_ID_LINE = re.compile(r"^\s+([0-9a-f]{6,})\s+\[")
 _JOB_NAME_LINE = re.compile(r"^\s+Name:\s+(.*)$")
-_CREATED_LINE = re.compile(r"^Created job:\s+([0-9a-f]+)")
+_CREATED_LINE = re.compile(r"^Created job:\s*([0-9a-f]+)", re.M)
 
 
 class BoardError(Exception):
@@ -151,8 +151,7 @@ class Board:
         if rc != 0:
             raise BoardError(f"`hermes cron create` failed for job {name} (exit {rc}): "
                              f"{(err.strip() or out.strip())[-300:]}")
-        first = out.splitlines()[0] if out.strip() else ""
-        found = _CREATED_LINE.match(first)
+        found = _CREATED_LINE.search(out)
         if not found:
             raise BoardError(f"`hermes cron create` printed no job id for job {name}: {out[-300:]}")
         return found.group(1)

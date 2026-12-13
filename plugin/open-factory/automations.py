@@ -58,7 +58,9 @@ def launch(compiled, name: str, settings: dict) -> Launch:
         raise ValueError(f"Automation '{name}' has no body, so there is no request to start a run with.")
     if "stage" in data:
         return Launch(request, None, data["stage"], None, None, ())
-    foreman = next(n for n, w in compiled.resolved.workers.items() if w.role == "foreman")
+    foreman = next((n for n, w in compiled.resolved.workers.items() if w.role == "foreman"), None)
+    if foreman is None:
+        raise RuntimeError(f"factory '{compiled.name}' has no foreman")
     target = data.get("worker") if isinstance(data.get("worker"), str) else foreman
     model = None
     if "model" in data or "harness" in data:

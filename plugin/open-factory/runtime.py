@@ -124,6 +124,8 @@ class Runtime:
                   extra_repos=()) -> str:
         """Start a run. `worker`: one task for that worker, with no stages. `model`: the model `model_worker`'s
         tasks in this run use. `extra_repos`: "owner/name" keys checked out besides the factory's own."""
+        if model is not None and model_worker is None:
+            raise ValueError("model needs model_worker")
         compiled = self._compiled(factory)
         bp = compiled.blueprint
         step = None

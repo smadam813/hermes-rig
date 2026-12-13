@@ -162,6 +162,8 @@ class FakeBoard:
 
     def create_task(self, board, *, title, body, assignee, workdir, key, parent=None, model=None):
         self.calls.append(("create_task", board, title, body, assignee, workdir, key, parent))
+        if model is not None:
+            self.calls[-1] += (model,)
         for tid, t in self.tasks.items():
             if t["key"] == key:
                 return tid
@@ -216,7 +218,7 @@ class FakeBoard:
         from board import BoardError
         self.calls.append(("cron_create", name, schedule, script))
         if schedule in self.cron_fail:
-            raise BoardError(self.cron_fail[schedule])
+            raise BoardError(f"`hermes cron create` failed for job {name} (exit 1): {self.cron_fail[schedule]}")
         job_id = f"c{self._next_cron}"
         self._next_cron += 1
         self.crons[job_id] = {"name": name, "schedule": schedule, "script": script}

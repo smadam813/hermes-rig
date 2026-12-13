@@ -6,7 +6,7 @@ import shlex
 import unittest
 
 import cli
-from helpers import (FIRE_SETTINGS, SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
+from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
                      fire_automation, fire_files, scored_files)
 
 
@@ -120,7 +120,7 @@ class AutomationRun(TmpDirMixin, unittest.TestCase):
         home, board = self.tmp / "home", FakeBoard()
         root = make_tree(self.tmp, fire_files(
             {f"automations/{self.SPACED}/automation.md": fire_automation("", "Label the PR.\n")}))
-        code, _, err = self.cli(["apply", str(root)], home, board)[0:3]
+        code, _, err = self.cli(["apply", str(root)], home, board)
         self.assertEqual(code, 0, err)
         return home, board
 
@@ -132,6 +132,16 @@ class AutomationRun(TmpDirMixin, unittest.TestCase):
         with plugin_env(home, home / "hermes-root"):
             with store_mod.Store().read() as c:
                 return c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    def test_apply_with_a_schedule_hermes_refuses_fails(self):
+        board = FakeBoard()
+        board.cron_fail = {"0 9 * * 1": "Invalid cron expression '0 9 * * 1'"}
+        root = make_tree(self.tmp, fire_files())
+        code, out, err = self.cli(["apply", str(root)], self.tmp / "home", board)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Failed:", err)
+        self.assertRegex(err, r"of-demo\.\w[\w.-]*")
+        self.assertIn("Invalid cron expression '0 9 * * 1'", err)
 
     def test_run_automation_starts_a_run(self):
         home, board = self.applied()
@@ -186,8 +196,10 @@ class AutomationRun(TmpDirMixin, unittest.TestCase):
             code, out, err = self.cli(argv, home, board)
             self.assertEqual((code, out), (2, ""), argv)
             self.assertIn("usage", err, argv)
-        code, _, err = self.cli(["run", "demo", "do it", "--automation", "sweep"], home, board)
-        self.assertIn(usage, err)
+        for argv in (["run", "demo", "do it", "--automation", "sweep"],
+                     ["run", "demo", "--automation", "sweep", "--stage", "review"]):
+            code, _, err = self.cli(argv, home, board)
+            self.assertIn(usage, err, argv)
         code, out, err = self.cli(["run", "demo", "--automation", "nope"], home, board)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("'nope'", err)

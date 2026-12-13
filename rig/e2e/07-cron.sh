@@ -7,8 +7,9 @@
 . "$(dirname "$0")/lib.sh"
 F=cron-demo
 JOB=of-cron-demo.tick.weekly
-when=$(date -u -v+2M '+%M %H' 2>/dev/null || date -u -d '+2 min' '+%M %H')
-sched_at=$(( ($(date +%s) / 60 + 2) * 60 ))
+now_s=$(date -u +%s)
+sched_at=$(( (now_s / 60 + 2) * 60 ))
+when=$(date -u -r "$sched_at" '+%M %H' 2>/dev/null || date -u -d "@$sched_at" '+%M %H')
 sched="$(echo "$when" | awk '{print $1+0, $2+0}') * * *"
 say "copy the factory to /tmp/$F with schedule '$sched' (UTC)"
 h sh -euc "rm -rf /tmp/$F && cp -r /factories/local/$F /tmp/$F && sed -i 's/cron: \"0 9 \* \* 1\"/cron: \"$sched\"/' /tmp/$F/automations/tick/automation.md && grep -qF 'cron: \"$sched\"' /tmp/$F/automations/tick/automation.md" \
@@ -50,23 +51,26 @@ st=$(wait_run "$run" done paused cancelled); echo "final status: $st"
 echo "run took $(( $(date +%s) - created ))s from start to $st"
 [ "$st" = done ] || ok=0
 say "elapsed: $(( $(date +%s) - START ))s, requeues: $(requeues "$run")"
-if [ "$ok" != 1 ]; then
-  say "status of $run"; h hermes factory status "$run"
-  say "plugin.log (last 40 lines)"; h tail -n 40 /opt/data/open-factory/plugin.log
-fi
 if [ "${KEEP:-}" != 1 ]; then
   st=$(field "$run" status)
   case "$st" in done|cancelled|"") ;; *) h hermes factory cancel "$run" >/dev/null 2>&1 ;; esac
   say "hermes factory remove $F --force"
   h hermes factory remove "$F" --force || { echo "could not remove $F"; ok=0; }
-  listing=$(h hermes cron list --all 2>&1) || { echo "hermes cron list --all failed after remove: $listing"; ok=0; }
-  printf '%s\n' "$listing" | grep -Eq "^No scheduled jobs|Name: " || { echo "unrecognised cron listing after remove: $listing"; ok=0; }
+  if listing=$(h hermes cron list --all 2>&1); then
+    printf '%s\n' "$listing" | grep -Eq "^No scheduled jobs|Name: " || { echo "unrecognised cron listing after remove: $listing"; ok=0; }
+  else
+    echo "hermes cron list --all failed after remove: $listing"; ok=0
+  fi
   left=$(printf '%s\n' "$listing" | grep -E "Name: +of-$F\.")
   [ -z "$left" ] || { echo "jobs left after remove:"; echo "$left"; ok=0; }
   scripts=$(h sh -c "ls -1 /opt/data/scripts/ 2>&1") || { echo "could not list /opt/data/scripts: $scripts"; ok=0; }
   left_scripts=$(printf '%s\n' "$scripts" | grep -E "^of-$F\..*\.sh$")
   [ -z "$left_scripts" ] || { echo "scripts left after remove: $left_scripts"; ok=0; }
   [ "$ok" = 1 ] && echo "no of-$F. job or script left"
+fi
+if [ "$ok" != 1 ]; then
+  say "status of $run"; h hermes factory status "$run"
+  say "plugin.log (last 40 lines)"; h tail -n 40 /opt/data/open-factory/plugin.log
 fi
 h rm -rf "/tmp/$F"
 if [ "$ok" = 1 ]; then echo "RESULT: pass"; exit 0; fi
