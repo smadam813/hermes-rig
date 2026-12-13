@@ -16,7 +16,8 @@ try:
     from .board import Board, BoardError
     from .loader import NotAFactory
     from .repos import RepoError
-    from .store import Store
+    from .runtime import RunError, Runtime
+    from .store import Store, one, rows
     from .support import load_settings
     from .validate import factory_label, validate_path
 except ImportError:
@@ -24,7 +25,8 @@ except ImportError:
     from board import Board, BoardError
     from loader import NotAFactory
     from repos import RepoError
-    from store import Store
+    from runtime import RunError, Runtime
+    from store import Store, one, rows
     from support import load_settings
     from validate import factory_label, validate_path
 
@@ -54,6 +56,13 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     a.add_argument("--force", action="store_true", help="Apply even though the factory has active runs")
     sub.add_parser("list", help="List applied factories").add_argument("--json", action="store_true",
                                                                        help="Print the factories as JSON")
+    run = sub.add_parser("run", help="Start a run: queue a request for a factory",
+                         description="Start a run of an applied factory. Exit 0: started; 2: unknown factory or stage, "
+                                     "or no request.")
+    run.add_argument("factory", help="Factory slug or name")
+    run.add_argument("request", help="What the factory should do")
+    run.add_argument("--stage", help="Start at this stage instead of the blueprint's start")
+    run.add_argument("--json", action="store_true", help="Print the run as JSON")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
@@ -157,6 +166,36 @@ def _remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run(args: argparse.Namespace) -> int:
+    if not args.request.strip():
+        print("usage: hermes factory run <factory> \"<request>\" (the request must not be empty)", file=sys.stderr)
+        return 2
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    store, board = Store(), BOARD_FACTORY()
+    runtime = Runtime(store, board, settings)
+    try:
+        run_id = runtime.start_run(args.factory, args.request, args.stage)
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (BoardError, RepoError) as exc:
+        print(f"Failed: {exc}", file=sys.stderr)
+        return 1
+    with store.tx() as c:
+        run = one(c, "SELECT board FROM runs WHERE id=?", run_id)
+        tasks = [r["task_id"] for r in rows(c, "SELECT task_id FROM assignments WHERE run_id=? AND task_id IS NOT NULL "
+                                               "ORDER BY id", run_id)]
+    if args.json:
+        print(json.dumps({"run": run_id, "board": run["board"], "tasks": tasks}))
+    else:
+        print(f"Started run {run_id} on board {run['board']}.")
+    return 0
+
+
 def dispatch(args: argparse.Namespace) -> int:
     """Run the parsed command; returns the process exit code."""
     command = getattr(args, "factory_command", None)
@@ -169,6 +208,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _apply(args)
     if command == "list":
         return _list(args)
+    if command == "run":
+        return _run(args)
     if command == "remove":
         return _remove(args)
     print("usage: hermes factory <command> (try: hermes factory --help)", file=sys.stderr)

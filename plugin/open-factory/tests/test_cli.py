@@ -62,3 +62,25 @@ class FactoryCommands(TmpDirMixin, unittest.TestCase):
         code, _, err = run_cli(["remove", "nope"], board=FakeBoard())
         self.assertEqual(code, 2)
         self.assertIn("No such factory: nope", err)
+
+
+class RunCommand(TmpDirMixin, unittest.TestCase):
+    def test_run_prints_run_id(self):
+        home, board = self.tmp / "home", FakeBoard()
+        run_cli(["apply", str(make_tree(self.tmp))], home=home, board=board)
+        code, out, err = run_cli(["run", "demo", "build it"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out.strip(), r"^Started run r[0-9a-f]{8} on board of-demo\.$")
+        code, out, _ = run_cli(["run", "demo", "again", "--json"], home=home, board=board)
+        data = json.loads(out)
+        self.assertEqual((code, data["board"], data["tasks"]), (0, "of-demo", ["t2"]))
+
+    def test_run_unknown_factory_exits_2(self):
+        code, out, err = run_cli(["run", "nothing", "x"], board=FakeBoard())
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("nothing", err)
+
+    def test_run_empty_request_is_a_usage_error(self):
+        code, _, err = run_cli(["run", "demo", "  "], board=FakeBoard())
+        self.assertEqual(code, 2)
+        self.assertIn("usage", err)
