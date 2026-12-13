@@ -17,7 +17,7 @@ h sh -euc "rm -rf /tmp/$F && cp -r /factories/local/$F /tmp/$F && sed -i 's/cron
 # fail_early <why>: clean up and fail before a run exists
 fail_early() {
   echo "$1"
-  [ "${KEEP:-}" = 1 ] || h hermes factory remove "$F" --force >/dev/null 2>&1
+  [ "${KEEP:-}" = 1 ] || { h hermes factory remove "$F" --force >/dev/null 2>&1; forget_board "$F"; }
   h rm -rf "/tmp/$F"; echo "RESULT: fail"; exit 1
 }
 say "hermes factory apply /tmp/$F --allow-unenforced"
@@ -56,6 +56,7 @@ if [ "${KEEP:-}" != 1 ]; then
   case "$st" in done|cancelled|"") ;; *) h hermes factory cancel "$run" >/dev/null 2>&1 ;; esac
   say "hermes factory remove $F --force"
   h hermes factory remove "$F" --force || { echo "could not remove $F"; ok=0; }
+  forget_board "$F"
   if listing=$(h hermes cron list --all 2>&1); then
     printf '%s\n' "$listing" | grep -Eq "^No scheduled jobs|Name: " || { echo "unrecognised cron listing after remove: $listing"; ok=0; }
   else

@@ -35,7 +35,7 @@ print(hits)
 PY
 )
 echo "rows mentioning factory_ping in session $sid: $ran"
-h hermes kanban --board "$B" archive "$id" >/dev/null 2>&1
+drop_board "$B"
 [ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
 if [ "$st" = done ] && [ "${ran:-0}" -gt 0 ]; then echo "RESULT: yes"
 elif [ "$st" = done ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

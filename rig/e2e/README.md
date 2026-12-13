@@ -12,7 +12,9 @@ docker compose up -d && sh rig/e2e/01-linear.sh
 Each prints what it did and ends with `RESULT: pass` or `RESULT: fail`. A failure also prints
 `hermes factory status <run>` and the last 40 lines of `/opt/data/open-factory/plugin.log`.
 Each cancels its run if it is still open and removes its factory
-(`hermes factory remove <factory> --force`) unless `KEEP=1`. A run can take up to 20 minutes;
+(`hermes factory remove <factory> --force`) unless `KEEP=1`. `remove` only archives the factory's
+board, so the script then hard-deletes that board and the archive copy its own run made
+(`forget_board` in `lib.sh`), leaving no board behind. A run can take up to 20 minutes;
 set `TIMEOUT=<seconds>` to wait longer for each status (default 1200).
 
 | Script | Runs | Passes when |

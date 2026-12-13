@@ -1,6 +1,8 @@
 # Shared helpers for the behaviour checks. Source from a check script run on the Mac.
 cd "$(dirname "$0")/../.." || exit 2
 h() { docker compose exec -T -u hermes hermes "$@"; }
+# drop_board <board>: hard-delete a board the check created, tasks and all (no archive copy is left)
+drop_board() { h hermes kanban boards rm --delete "$1" >/dev/null 2>&1 || true; }
 say() { printf '%s\n' "--- $*"; }
 # wait_status <board> <task id> <status...>: poll `kanban show --json` until one of the statuses (timeout $TIMEOUT s, default 300)
 wait_status() {

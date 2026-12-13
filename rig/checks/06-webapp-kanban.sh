@@ -9,5 +9,5 @@ id=$(h hermes kanban --board "$B" create "of-check: visible in the Webapp?" --js
 echo "Now sign in at http://localhost:9121, enable Kanban under Capabilities > Plugins,"
 echo "switch to board '$B' and look for the card '$id'. Answer y/n:"
 read -r ans
-h hermes kanban --board "$B" archive "$id" >/dev/null 2>&1
+drop_board "$B"
 case "$ans" in y*|Y*) echo "RESULT: partial (board visible; enabling needs a click, no config key)" ;; *) echo "RESULT: no" ;; esac

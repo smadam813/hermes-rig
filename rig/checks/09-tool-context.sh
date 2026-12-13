@@ -100,7 +100,6 @@ h hermes kanban --board "$B" list --json | h /opt/hermes/.venv/bin/python -c '
 import json,sys
 for t in json.load(sys.stdin): print(t.get("id"), t.get("status"), t.get("title"))'
 say "probe.jsonl"; h cat "$OUT"
-ids=$(h hermes kanban --board "$B" list --json | h /opt/hermes/.venv/bin/python -c 'import json,sys; print(" ".join(t["id"] for t in json.load(sys.stdin)))')
-[ "${KEEP:-}" = 1 ] || { sleep 60; h hermes kanban --board "$B" archive $ids >/dev/null 2>&1; h rm -f "$OUT"; h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
+[ "${KEEP:-}" = 1 ] || { sleep 60; drop_board "$B"; h rm -f "$OUT"; h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
 git checkout -- "$INIT"; docker compose restart hermes >/dev/null 2>&1
 if [ "$st" = done ]; then echo "RESULT: yes"; else echo "RESULT: no"; fi

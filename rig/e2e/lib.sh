@@ -11,10 +11,21 @@ $1"; }
 apply() { h hermes factory apply "/factories/examples-0.1/$1" --allow-unenforced; }
 # start <factory> <request>: start a run and print its id
 start() { h hermes factory run "$1" "$2" --json | py 'print(d["run"])'; }
+# forget_board <factory>: after `hermes factory remove` (which archives the board), hard-delete the board's
+# tombstone and the archive copies of it made since this script started, so a test run leaves no board behind
+forget_board() {
+  h hermes kanban boards rm --delete "of-$1" >/dev/null 2>&1
+  h sh -c 'for d in /opt/data/kanban/boards/_archived/"$1"-*; do
+    n=${d##*/}; ts=${n##*-}
+    [ -d "$d" ] && [ "${n%-*}" = "$1" ] || continue
+    case "$ts" in ""|*[!0-9]*) continue ;; esac
+    [ "$ts" -ge "$2" ] && rm -rf "$d"
+  done; :' sh "of-$1" "$CSTART"
+}
 # started <factory> <run>: stop with a failure (removing the factory) when no run was started
 started() {
   [ -n "$2" ] && { echo "run: $2"; return 0; }
-  echo "no run was started"; [ "${KEEP:-}" = 1 ] || h hermes factory remove "$1" --force >/dev/null
+  echo "no run was started"; [ "${KEEP:-}" = 1 ] || { h hermes factory remove "$1" --force >/dev/null; forget_board "$1"; }
   echo "RESULT: fail"; exit 1
 }
 # field <run> <key>: one field of `hermes factory status <run> --json`
@@ -57,8 +68,11 @@ finish() {
     st=$(field "$run" status)
     case "$st" in done|cancelled|"") ;; *) h hermes factory cancel "$run" >/dev/null 2>&1 ;; esac
     h hermes factory remove "$factory" --force >/dev/null || echo "could not remove $factory"
+    forget_board "$factory"
   fi
   if [ "$ok" = 1 ]; then echo "RESULT: pass"; exit 0; fi
   echo "RESULT: fail"; exit 1
 }
 START=$(date +%s)
+# the container's clock at the start, to tell this run's board archives from older ones
+CSTART=$(h date +%s)

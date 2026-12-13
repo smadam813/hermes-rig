@@ -24,7 +24,7 @@ show=$(h hermes kanban --board "$B" show "$id" 2>&1)
 sessions=$(echo "$show" | sed -n "s/.*owner_admitted.*'session_id': '\([^']*\)'.*/\1/p" | sort -u | wc -l | tr -d ' ')
 summary=$(echo "$show" | sed -n "s/.*completed {.*'summary': '\([^']*\)'.*/\1/p" | tail -1)
 echo "distinct sessions: $sessions; final summary: $summary"
-h hermes kanban --board "$B" archive "$id" >/dev/null 2>&1
+drop_board "$B"
 [ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
 case "$summary" in *[Tt]eal*) seen=1 ;; *) seen=0 ;; esac
 if [ "$seen" = 1 ] && [ "$sessions" -ge 2 ]; then echo "RESULT: yes"; elif [ "$seen" = 1 ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

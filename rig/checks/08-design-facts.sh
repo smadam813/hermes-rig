@@ -16,5 +16,5 @@ say "kanban create --json returns id"
 h hermes kanban boards create of-check >/dev/null 2>&1 || true
 id=$(h hermes kanban --board of-check create probe --json | h /opt/hermes/.venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 echo "id: $id"; [ -n "$id" ] && ok=$((ok+1))
-h hermes kanban --board of-check archive "$id" >/dev/null 2>&1; { h hermes profile delete -y of-check-d >/dev/null 2>&1 || h rm -rf /opt/data/profiles/of-check-d; }
+drop_board of-check; { h hermes profile delete -y of-check-d >/dev/null 2>&1 || h rm -rf /opt/data/profiles/of-check-d; }
 [ $ok -eq 4 ] && echo "RESULT: yes" || echo "RESULT: partial ($ok/4)"

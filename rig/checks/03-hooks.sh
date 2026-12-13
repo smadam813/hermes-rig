@@ -45,7 +45,7 @@ say "root gateway pid(s): $(h sh -c 'cat /opt/data/gateway.pid' 2>/dev/null)"
 say "hook-trace.jsonl"
 h cat /opt/data/open-factory/hook-trace.jsonl
 n=$(h sh -c 'grep -c . /opt/data/open-factory/hook-trace.jsonl' 2>/dev/null)
-h hermes kanban --board "$B" archive "$a" "$b" >/dev/null 2>&1
+drop_board "$B"
 h rm -f /opt/data/open-factory/hook-trace.jsonl
 [ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
 git checkout -- "$INIT"; docker compose restart hermes >/dev/null 2>&1
