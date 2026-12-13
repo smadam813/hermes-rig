@@ -75,6 +75,21 @@ class RunCommand(TmpDirMixin, unittest.TestCase):
         data = json.loads(out)
         self.assertEqual((code, data["board"], data["tasks"]), (0, "of-demo", ["t2"]))
 
+    def test_run_whose_first_task_failed_on_the_board_still_reports_the_run(self):
+        from board import BoardError
+        home, board = self.tmp / "home", FakeBoard()
+        run_cli(["apply", str(make_tree(self.tmp))], home=home, board=board)
+
+        def down(*args, **kwargs):
+            raise BoardError("board down")
+
+        board.create_task = down
+        code, out, err = run_cli(["run", "demo", "build it"], home=home, board=board)
+        self.assertEqual(code, 0, err)
+        first, second = out.strip().splitlines()
+        self.assertRegex(first, r"^Started run r[0-9a-f]{8} on board of-demo\.$")
+        self.assertEqual(second, "Its first task will be queued by reconcile (board error: board down).")
+
     def test_run_unknown_factory_exits_2(self):
         code, out, err = run_cli(["run", "nothing", "x"], board=FakeBoard())
         self.assertEqual((code, out), (2, ""))

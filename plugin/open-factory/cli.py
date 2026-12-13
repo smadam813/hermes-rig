@@ -210,6 +210,8 @@ def _run(args: argparse.Namespace) -> int:
         print(json.dumps({"run": run_id, "board": run["board"], "tasks": tasks}))
     else:
         print(f"Started run {run_id} on board {run['board']}.")
+        if runtime.last_board_error is not None:
+            print(f"Its first task will be queued by reconcile (board error: {runtime.last_board_error}).")
     return 0
 
 

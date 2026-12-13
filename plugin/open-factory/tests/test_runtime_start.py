@@ -160,6 +160,53 @@ class StartRun(TmpDirMixin, unittest.TestCase):
                    state="pending", created_at=1)
         self.assertEqual(self.rt.materialize(run_id), [])
 
+    def test_a_cancel_during_task_creation_leaves_the_assignment_abandoned_and_archives_the_task(self):
+        run_id = self.start(LINEAR)
+        with self.store.tx() as c:
+            aid = insert(c, "assignments", run_id=run_id, kind="work", worker="foreman", scope="", stage="two",
+                         state="pending", created_at=1)
+        real_create = self.fake.create_task
+
+        def create_task(*args, **kwargs):   # the run is cancelled while the board makes the task
+            self.fake.create_task = real_create
+            self.rt.cancel(run_id)
+            return real_create(*args, **kwargs)
+
+        self.fake.create_task = create_task
+        self.assertEqual(self.rt.materialize(run_id), [])
+        with self.store.tx() as c:
+            a = one(c, "SELECT * FROM assignments WHERE id=?", aid)
+        self.assertEqual((a["state"], a["task_id"]), ("abandoned", None))
+        self.assertEqual(self.fake.tasks["t2"]["status"], "archived")
+        self.assertEqual(self.run_row(run_id)["status"], "cancelled")
+
+    def test_a_pending_assignment_after_an_archived_task_pauses_the_run(self):
+        run_id = self.start(LINEAR)
+        with self.store.tx() as c:
+            insert(c, "assignments", run_id=run_id, kind="work", worker="foreman", scope="", stage="two",
+                   state="pending", after_task="t1", created_at=1)
+        self.fake.archive("of-demo", ["t1"])
+        self.assertEqual(self.rt.materialize(run_id), [])
+        run = self.run_row(run_id)
+        self.assertEqual((run["status"], run["pause_reason"]), ("paused", "task t1 was archived"))
+        self.assertEqual(list(self.fake.tasks), ["t1"])
+
+    def test_a_board_failure_after_the_store_commit_still_returns_the_run(self):
+        from board import BoardError
+        compiled, self.fake, self.store, settings = apply_tree(self, tree(self, LINEAR))
+        self.rt = Runtime(self.store, self.fake, settings)
+
+        def down(*args, **kwargs):
+            raise BoardError("board down")
+
+        self.fake.create_task = down
+        run_id = self.rt.start_run("demo", "build it")
+        self.assertEqual(self.run_row(run_id)["status"], "running")
+        self.assertIn("board down", self.rt.last_board_error)
+        del self.fake.create_task
+        self.rt.reconcile()
+        self.assertEqual(list(self.fake.tasks), ["t1"])
+
     def test_unknown_factory(self):
         self.start(LINEAR)
         with self.assertRaises(RunError) as cm:

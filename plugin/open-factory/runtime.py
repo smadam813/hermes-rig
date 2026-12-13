@@ -10,7 +10,7 @@ from pathlib import Path
 
 try:
     from . import compile as compiler, engine, paths, prompts, repos
-    from .board import ACTOR as BOARD_ACTOR, Board
+    from .board import ACTOR as BOARD_ACTOR, Board, BoardError
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
     from .store import Store, event, insert, one, rows, update
@@ -18,7 +18,7 @@ try:
 except ImportError:
     import compile as compiler
     import engine
-    from board import ACTOR as BOARD_ACTOR, Board
+    from board import ACTOR as BOARD_ACTOR, Board, BoardError
     import paths
     import prompts
     import repos
@@ -84,6 +84,7 @@ class _Spawned:
 class Runtime:
     def __init__(self, store: Store, board, settings: dict, now: Callable[[], float] = time.time):
         self.store, self.board, self.settings, self.now = store, board, settings, now
+        self.last_board_error: str | None = None   # set by start_run when the run is stored but its task is not
 
     def _compiled(self, factory: str):
         """Find an applied factory by slug, then by name."""
@@ -142,7 +143,12 @@ class Runtime:
                        created_at=now, updated_at=now)
                 insert(c, "assignments", kind="single", worker=foreman, scope="", stage="", final=1, **fields)
                 event(c, run_id, "run_started", factory=compiled.slug, entry_stage=None)
-        self.materialize(run_id)
+        self.last_board_error = None
+        try:
+            self.materialize(run_id)
+        except BoardError as exc:   # the run is stored: reconcile queues its first task once the board answers
+            log_exception(f"start of run {run_id}: board step failed")
+            self.last_board_error = str(exc)
         return run_id
 
     def _history(self, c, run_id: str) -> list[dict]:
@@ -173,8 +179,15 @@ class Runtime:
         bp = compiled.blueprint
         created = []
         for a in pending:
-            if a["after_task"] is not None and self.board.show(run["board"], a["after_task"]).status != "done":
-                continue
+            if a["after_task"] is not None:
+                after = self.board.show(run["board"], a["after_task"]).status
+                if after == "archived":   # it will never finish: a person has to decide
+                    with self.store.tx() as c:
+                        if one(c, "SELECT status FROM runs WHERE id=?", run_id)["status"] in ACTIVE_RUN:
+                            self._pause(c, run_id, f"task {a['after_task']} was archived")
+                    break
+                if after != "done":
+                    continue
             stage = bp.stages.get(a["stage"]) if bp is not None and a["kind"] == "work" else None
             options = engine.options(bp, engine.from_json(run["frames"])) if a["kind"] == "route" else []
             body = task_body(run=run, factory_name=compiled.name, kind=a["kind"], stage=stage, options=options,
@@ -184,8 +197,16 @@ class Runtime:
                                              assignee=compiled.profiles[a["worker"]], workdir=run["workdir"],
                                              key=f"of:{run_id}:{a['id']}", parent=a["after_task"])
             with self.store.tx() as c:
-                update(c, "assignments", a["id"], task_id=task_id, state="active")
-            created.append(task_id)
+                changed = c.execute("UPDATE assignments SET task_id=?, state='active' WHERE id=? AND state='pending'",
+                                    (task_id, a["id"])).rowcount
+                status = one(c, "SELECT status FROM runs WHERE id=?", run_id)["status"]
+            if changed:
+                created.append(task_id)
+            elif status == "cancelled":   # cancelled while the board made the task: take it back off the board
+                try:
+                    self.board.archive(run["board"], [task_id])
+                except BoardError:
+                    log_exception(f"materialize {run_id}: archiving task {task_id} of a cancelled run failed")
         return created
 
     # --- Worker tools: the shared checks, status and advance ----------------------------------
