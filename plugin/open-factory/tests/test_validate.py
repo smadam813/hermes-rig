@@ -127,3 +127,25 @@ class ReviewFixesCli(TmpDirMixin, unittest.TestCase):
         code, _, err = run_cli(["validate", str(other)])
         self.assertEqual(code, 2)
         self.assertIn("symlink", err)
+
+
+class ScheduleFindings(TmpDirMixin, unittest.TestCase):
+    @staticmethod
+    def auto(cron: str, enabled: bool = True) -> str:
+        return (f"---\n{'' if enabled else 'enabled: false' + chr(10)}triggers:\n"
+                f"  - {{provider: schedule, event: cron_fired, schedule: {{cron: '{cron}'}}}}\n---\nGo.\n")
+
+    def test_schedule_findings_are_part_of_validation(self):
+        root = make_tree(self.tmp, {"automations/off/automation.md": self.auto("@daily", False),
+                                    "automations/fast/automation.md": self.auto("@every 90s")})
+        v = validate_path(root, settings={"model_map": {"default": "m"}})
+        self.assertTrue(v.ok, [f.message for f in v.findings if f.severity == "error"])
+        self.assertIn("I_AUTOMATION_DISABLED", [f.code for f in v.findings])
+        self.assertTrue(any(f.code == "W_NOT_ENFORCED" and "cannot be expressed" in f.message for f in v.findings))
+
+    def test_clashing_job_names_fail_validation(self):
+        root = make_tree(self.tmp, {"automations/Night Run/automation.md": self.auto("@daily"),
+                                    "automations/night-run/automation.md": self.auto("@hourly")})
+        v = validate_path(root, settings={"model_map": {"default": "m"}})
+        self.assertFalse(v.ok)
+        self.assertIn("E_SCHEDULE_JOB_NAME", [f.code for f in v.findings])

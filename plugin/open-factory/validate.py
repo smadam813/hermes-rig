@@ -4,19 +4,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
+    from .automations import plan as plan_jobs
     from .blueprint import Blueprint, parse_blueprint
     from .findings import Finding
     from .invariants import check_core, check_other
     from .loader import FactoryTree, load_tree
-    from .resolve import ResolvedFactory, resolve
+    from .resolve import ResolvedFactory, resolve, slug
     from .schema import validate_schemas
     from .support import classify
 except ImportError:
+    from automations import plan as plan_jobs
     from blueprint import Blueprint, parse_blueprint
     from findings import Finding
     from invariants import check_core, check_other
     from loader import FactoryTree, load_tree
-    from resolve import ResolvedFactory, resolve
+    from resolve import ResolvedFactory, resolve, slug
     from schema import validate_schemas
     from support import classify
 
@@ -52,6 +54,7 @@ def validate_path(path: Path, *, settings: dict, allow_unenforced: bool = False,
         findings += resolve_findings
         findings += classify(tree, blueprint, resolved, settings=settings, allow_unenforced=allow_unenforced,
                              environ=environ)
+        findings += plan_jobs(tree, slug(resolved.name))[1]
     return Validation(tree, blueprint, resolved, findings)
 
 
