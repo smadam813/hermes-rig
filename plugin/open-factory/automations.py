@@ -155,7 +155,7 @@ def plan(tree: FactoryTree, factory_slug: str) -> tuple[list[Job], list[Finding]
 def script_text(factory_slug: str, automation: str) -> str:
     return ("#!/bin/sh\n"
             f"# Written by `hermes factory apply` for factory {factory_slug}. Changes are lost on the next apply.\n"
-            f"exec hermes factory run {shlex.quote(factory_slug)} --automation {shlex.quote(automation)}\n")
+            f"exec hermes factory run {shlex.quote(factory_slug)} {shlex.quote('--automation=' + automation)}\n")
 
 
 def clear(factory_slug: str, *, board, scripts_dir: Path) -> None:
@@ -175,8 +175,11 @@ def glob_escape(text: str) -> str:
     return re.sub(r"([*?\[])", r"[\1]", text)
 
 
-def sync(jobs: list[Job], *, factory_slug: str, board, scripts_dir: Path) -> None:
-    """Make Hermes hold exactly `jobs` for the factory (replacing whatever it held)."""
+def sync(jobs: list[Job], *, factory_slug: str, board, scripts_dir: Path, created: list[Job] | None = None) -> None:
+    """Make Hermes hold exactly `jobs` for the factory (replacing whatever it held).
+
+    Each job Hermes creates is appended to `created` as soon as it exists, so after a failure the caller still
+    knows which ones did."""
     clear(factory_slug, board=board, scripts_dir=scripts_dir)
     scripts_dir = Path(scripts_dir)
     scripts_dir.mkdir(parents=True, exist_ok=True)
@@ -187,3 +190,5 @@ def sync(jobs: list[Job], *, factory_slug: str, board, scripts_dir: Path) -> Non
             path.chmod(0o755)
     for job in jobs:
         board.cron_create(job.name, job.schedule, job.script)
+        if created is not None:
+            created.append(job)

@@ -157,6 +157,31 @@ class Fire(TmpDirMixin, unittest.TestCase):
         runs_dir = Path(self.rt.settings["workspaces_root"]) / "runs"
         self.assertEqual(list(runs_dir.iterdir()) if runs_dir.exists() else [], [])
 
+    def test_skipped_firings_are_recorded_on_the_run_that_blocked_them(self):
+        import re
+        import time
+        first = self.rt.fire("demo", "sweep")
+        for _ in range(2):
+            with self.assertRaises(RunError) as caught:
+                self.rt.fire("demo", "sweep")
+            self.assertEqual((caught.exception.code, caught.exception.run), ("automation_active", first))
+        with self.store.read() as c:
+            events = rows(c, "SELECT * FROM events WHERE kind='firing_skipped' ORDER BY id")
+        self.assertEqual([(e["run_id"], json.loads(e["detail"])) for e in events],
+                         [(first, {"automation": "sweep"})] * 2)
+        d = self.rt.describe(first)[0]
+        self.assertEqual(d["skipped_firings"], 2)
+        self.assertRegex(d["last_skipped_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(d["last_skipped_at"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(events[-1]["at"])))
+        self.assertEqual(self.rt.describe()[0]["skipped_firings"], 2)
+
+    def test_a_run_nobody_skipped_against_has_no_skipped_firings(self):
+        fired = self.rt.fire("demo", "sweep")
+        by_hand = self.rt.start_run("demo", "by hand")
+        for run_id in (fired, by_hand):
+            d = self.rt.describe(run_id)[0]
+            self.assertEqual((d["skipped_firings"], d["last_skipped_at"]), (0, ""))
+
     def test_describe_names_the_automation(self):
         fired = self.rt.fire("demo", "sweep")
         by_hand = self.rt.start_run("demo", "by hand")

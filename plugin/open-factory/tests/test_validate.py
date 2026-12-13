@@ -143,6 +143,20 @@ class ScheduleFindings(TmpDirMixin, unittest.TestCase):
         self.assertIn("I_AUTOMATION_DISABLED", [f.code for f in v.findings])
         self.assertTrue(any(f.code == "W_NOT_ENFORCED" and "cannot be expressed" in f.message for f in v.findings))
 
+    def test_honoured_line_counts_only_automations_that_get_a_job(self):
+        root = make_tree(self.tmp, {"automations/working/automation.md": self.auto("@daily"),
+                                    "automations/off/automation.md": self.auto("@daily", False),
+                                    "automations/fast/automation.md": self.auto("@every 90s")})
+        v = validate_path(root, settings={"model_map": {"default": "m"}})
+        honoured = [f.message for f in v.findings if f.code == "I_HONOURED"]
+        self.assertIn("1 schedule automation: working", honoured)
+        self.assertFalse(any("off" in m or "fast" in m for m in honoured), honoured)
+
+    def test_no_honoured_schedule_line_when_no_automation_gets_a_job(self):
+        root = make_tree(self.tmp, {"automations/off/automation.md": self.auto("@daily", False)})
+        v = validate_path(root, settings={"model_map": {"default": "m"}})
+        self.assertFalse(any("schedule automation" in f.message for f in v.findings if f.code == "I_HONOURED"))
+
     def test_automations_sharing_a_script_fail_validation(self):
         named = lambda cron, n: self.auto(cron).replace("{cron:", "{name: " + n + ", cron:")
         root = make_tree(self.tmp, {"automations/Night Run/automation.md": named("@daily", "a"),

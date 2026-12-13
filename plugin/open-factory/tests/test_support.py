@@ -2,6 +2,7 @@ import os
 import unittest
 from pathlib import Path
 
+from automations import plan as plan_jobs
 from blueprint import parse_blueprint
 from helpers import EXAMPLES, MINIMAL_FACTORY, TmpDirMixin, make_tree
 from loader import load_tree
@@ -14,7 +15,9 @@ LOCAL = {"model_map": {"default": "local-model"}}
 class Support(TmpDirMixin, unittest.TestCase):
     def classify(self, files=None, settings=LOCAL, allow=False, root=None):
         tree = load_tree(root or make_tree(self.tmp, files))[0]
-        return classify(tree, parse_blueprint(tree)[0], resolve(tree)[0], settings=settings, allow_unenforced=allow)
+        jobs = plan_jobs(tree, "demo")[0]
+        return classify(tree, parse_blueprint(tree)[0], resolve(tree)[0], settings=settings, allow_unenforced=allow,
+                        scheduled=sorted({j.automation for j in jobs}))
 
     def test_model_mapped_warning_names_both_models(self):
         f = [x for x in self.classify() if x.code == "W_MODEL_MAPPED"]

@@ -52,9 +52,10 @@ def validate_path(path: Path, *, settings: dict, allow_unenforced: bool = False,
     if not any(f.severity == "error" for f in schema_findings) and tree.factory is not None:
         resolved, resolve_findings = resolve(tree)
         findings += resolve_findings
+        jobs, job_findings = plan_jobs(tree, slug(resolved.name))
         findings += classify(tree, blueprint, resolved, settings=settings, allow_unenforced=allow_unenforced,
-                             environ=environ)
-        findings += plan_jobs(tree, slug(resolved.name))[1]
+                             environ=environ, scheduled=sorted({j.automation for j in jobs}))
+        findings += job_findings
     return Validation(tree, blueprint, resolved, findings)
 
 

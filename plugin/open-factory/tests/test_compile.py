@@ -61,9 +61,32 @@ class ScheduleJobTests(TmpDirMixin, unittest.TestCase):
         with self.assertRaises(BoardError):
             compiler.apply(root, settings=settings, board=board, store=store)
         self.assertEqual([d["slug"] for d in compiler.list_compiled()], ["demo"])
+        self.assertEqual(compiler.load_compiled("demo").schedules, [])
         board.cron_fail = {}
         compiler.apply(root, settings=settings, board=board, store=store)
         self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.nightly.main"])
+
+    TWO = {"automations/nightly/automation.md":
+           "---\ntriggers:\n  - {provider: schedule, event: cron_fired, schedule: {name: 'a', cron: '0 2 * * *'}}\n"
+           "  - {provider: schedule, event: cron_fired, schedule: {name: 'b', cron: '0 3 * * *'}}\n---\nGo.\n"}
+
+    def test_compiled_schedules_list_only_the_jobs_hermes_created(self):
+        root = _tree(self, self.TWO)
+        compiled, board, store, settings = apply_tree(self, _tree(self))
+        board.cron_fail = {"0 3 * * *": "Invalid cron expression"}
+        with self.assertRaises(BoardError):
+            compiler.apply(root, settings=settings, board=board, store=store)
+        self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.nightly.a"])
+        self.assertEqual(compiler.load_compiled("demo").schedules,
+                         [{"job": "of-demo.nightly.a", "automation": "nightly", "schedule": "0 2 * * *"}])
+
+    def test_compiled_schedules_list_every_job_on_success(self):
+        compiled, board, store, settings = apply_tree(self, _tree(self, self.TWO))
+        want = [{"job": "of-demo.nightly.a", "automation": "nightly", "schedule": "0 2 * * *"},
+                {"job": "of-demo.nightly.b", "automation": "nightly", "schedule": "0 3 * * *"}]
+        self.assertEqual(compiled.schedules, want)
+        self.assertEqual(compiler.load_compiled("demo").schedules, want)
+        self.assertEqual(sorted(j["name"] for j in board.crons.values()), [w["job"] for w in want])
 
     def test_remove_clears_jobs_and_scripts(self):
         compiled, board, store, settings = apply_tree(self, _tree(self, _nightly()))

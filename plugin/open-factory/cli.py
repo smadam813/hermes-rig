@@ -305,6 +305,8 @@ def _run_text(d: dict) -> str:
     lines = [f"Run {d['run']} ({d['factory']})", f"Request: {d['request']}"]
     if d.get("automation"):
         lines.append(f"Automation: {d['automation']}")
+    if d.get("skipped_firings"):
+        lines.append(f"Skipped firings: {d['skipped_firings']} (last {d['last_skipped_at']})")
     lines.append(f"Status: {status}")
     if d["stage"]:
         lines.append(f"Stage: {d['stage']}")

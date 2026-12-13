@@ -186,6 +186,23 @@ class AutomationRun(TmpDirMixin, unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith("Started run"), out)
 
+    def test_the_job_script_of_a_dash_named_automation_starts_a_run(self):
+        # "-x sweep" is the ruling's example; argparse already takes a dash-led value with a space as a value, so
+        # "-nightly" (no space) is the name the old `--automation <name>` script actually broke on.
+        home, board = self.tmp / "home", FakeBoard()
+        root = make_tree(self.tmp, fire_files({f"automations/{n}/automation.md": fire_automation("", "Sweep.\n")
+                                               for n in ("-x sweep", "-nightly")}))
+        code, _, err = self.cli(["apply", str(root)], home, board)
+        self.assertEqual(code, 0, err)
+        for name, script in (("-x sweep", "of-demo.x-sweep.sh"), ("-nightly", "of-demo.nightly.sh")):
+            path = home / "hermes-root" / "scripts" / script
+            words = shlex.split(path.read_text(encoding="utf-8").strip().splitlines()[-1])
+            self.assertEqual(words[:3], ["exec", "hermes", "factory"])
+            code, out, err = self.cli(words[3:], home, board)
+            self.assertEqual(code, 0, (name, err))
+            self.assertTrue(out.startswith("Started run "), out)
+            self.assertIn(f"(automation '{name}')", out)
+
     def test_run_automation_usage_errors(self):
         home, board = self.applied()
         usage = ('usage: hermes factory run <factory> "<request>" [--stage S], '
@@ -217,6 +234,27 @@ class AutomationRun(TmpDirMixin, unittest.TestCase):
         self.assertNotIn("Automation:", out)
         _, out, _ = self.cli(["status", fired, "--json"], home, board)
         self.assertEqual(json.loads(out)["automation"], "sweep")
+
+    def test_status_counts_skipped_firings(self):
+        home, board = self.applied()
+        fired = json.loads(self.cli(["run", "demo", "--automation", "sweep", "--json"], home, board)[1])["run"]
+        _, out, _ = self.cli(["status", fired], home, board)
+        self.assertNotIn("Skipped firings", out)
+        data = json.loads(self.cli(["status", fired, "--json"], home, board)[1])
+        self.assertEqual((data["skipped_firings"], data["last_skipped_at"]), (0, ""))
+        for _ in range(2):
+            code, out, err = self.cli(["run", "demo", "--automation", "sweep"], home, board)
+            self.assertEqual((code, out, err),
+                             (0, f"Skipped: run {fired} started by automation 'sweep' is still running.\n", ""))
+        data = json.loads(self.cli(["status", fired, "--json"], home, board)[1])
+        self.assertEqual(data["skipped_firings"], 2)
+        self.assertRegex(data["last_skipped_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        _, out, _ = self.cli(["status", fired], home, board)
+        lines = out.splitlines()
+        self.assertEqual(lines[2], "Automation: sweep")
+        self.assertEqual(lines[3], f"Skipped firings: 2 (last {data['last_skipped_at']})")
+        _, table, _ = self.cli(["status"], home, board)
+        self.assertNotIn("Skipped", table)
 
 
 class AnswerCommand(TmpDirMixin, unittest.TestCase):

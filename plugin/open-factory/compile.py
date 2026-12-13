@@ -281,17 +281,28 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
         repos.ensure_repo(Path(location))
 
     jobs, _ = automations.plan(tree, slug)
-    schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in jobs]
     compiled = Compiled(slug=slug, name=resolved.name, board=board_slug, source=str(path.resolve()),
                         applied_at=time.time(), profiles=names, models=models, repos=repo_paths,
-                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=schedules,
+                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=[],
                         blueprint=v.blueprint, resolved=resolved, tree=tree)
+    # Written before the jobs are made, so a refused job still leaves the factory applied; then written again
+    # with the jobs Hermes did create, whether or not the sync finished, so `schedules` never lists a job that
+    # does not exist.
+    _write_compiled(factory_dir, compiled)
+    created: list[automations.Job] = []
+    try:
+        automations.sync(jobs, factory_slug=slug, board=board, scripts_dir=paths.scripts_dir(), created=created)
+    finally:
+        compiled.schedules = [{"job": j.name, "automation": j.automation, "schedule": j.schedule} for j in created]
+        _write_compiled(factory_dir, compiled)
+    return compiled
+
+
+def _write_compiled(factory_dir: Path, compiled: Compiled) -> None:
     data = {k: val for k, val in asdict(compiled).items() if k not in ("tree_dir", "blueprint", "resolved", "tree")}
     tmp = factory_dir / "compiled.json.tmp"
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, factory_dir / "compiled.json")
-    automations.sync(jobs, factory_slug=slug, board=board, scripts_dir=paths.scripts_dir())
-    return compiled
 
 
 def load_compiled(slug: str, settings: dict | None = None) -> Compiled:

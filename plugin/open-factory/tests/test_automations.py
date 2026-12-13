@@ -106,13 +106,26 @@ class Automations(TmpDirMixin, unittest.TestCase):
         text = automations.script_text("demo", "it's a PR sweep")
         self.assertEqual(text.splitlines()[0], "#!/bin/sh")
         self.assertEqual(shlex.split(text.splitlines()[-1]),
-                         ["exec", "hermes", "factory", "run", "demo", "--automation", "it's a PR sweep"])
+                         ["exec", "hermes", "factory", "run", "demo", "--automation=it's a PR sweep"])
 
     def test_script_text_quotes_spaces_and_double_quotes(self):
         name = 'GitHub "PR" labeled'
         text = automations.script_text("demo", name)
         self.assertEqual(shlex.split(text.splitlines()[-1]),
-                         ["exec", "hermes", "factory", "run", "demo", "--automation", name])
+                         ["exec", "hermes", "factory", "run", "demo", f"--automation={name}"])
+
+    def test_script_text_keeps_a_leading_dash_in_one_token(self):
+        text = automations.script_text("demo", "-x sweep")
+        self.assertEqual(shlex.split(text.splitlines()[-1]),
+                         ["exec", "hermes", "factory", "run", "demo", "--automation=-x sweep"])
+
+    def test_plan_gives_a_dash_named_automation_a_job(self):
+        tree = self.tree({"-x sweep": automation(cron("@hourly")), "-nightly": automation(cron("@daily"))})
+        jobs, findings = automations.plan(tree, "demo")
+        self.assertEqual(findings, [])
+        self.assertEqual([(j.name, j.automation, j.script) for j in jobs],
+                         [("of-demo.nightly", "-nightly", "of-demo.nightly.sh"),
+                          ("of-demo.x-sweep", "-x sweep", "of-demo.x-sweep.sh")])
 
     def _seeded(self):
         board, scripts = FakeBoard(), self.tmp / "scripts"
@@ -164,9 +177,11 @@ class Automations(TmpDirMixin, unittest.TestCase):
         jobs = [automations.Job("of-demo.a", "a", "0 0 * * *", "of-demo.a.sh"),
                 automations.Job("of-demo.b", "b", "61 9 * * 1", "of-demo.b.sh"),
                 automations.Job("of-demo.c", "c", "0 1 * * *", "of-demo.c.sh")]
+        created = []
         with self.assertRaisesRegex(BoardError, "Invalid cron expression"):
-            automations.sync(jobs, factory_slug="demo", board=board, scripts_dir=scripts)
+            automations.sync(jobs, factory_slug="demo", board=board, scripts_dir=scripts, created=created)
         self.assertEqual([j["name"] for j in board.crons.values()], ["of-demo.a"])
+        self.assertEqual(created, jobs[:1])
 
 
 class Launches(TmpDirMixin, unittest.TestCase):

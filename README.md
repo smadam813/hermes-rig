@@ -86,7 +86,7 @@ The report sorts everything into three groups:
   cloud providers, webhooks, non-schedule triggers, benchmarks and deferred repositories.
   Files the validator did not read (for example `webhooks/x.yml` or a worker folder
   without `worker.md`) are listed here too; symlinks are never followed and are refused.
-- **Honoured:** workers, skills, the blueprint, schedule automations and scorers.
+- **Honoured:** workers, skills, the blueprint, schedule automations that get a cron job, and scorers.
 
 The last line is `OK: <name> can be applied.` or `FAILED: <N> problem(s) must be fixed.`
 
@@ -224,11 +224,14 @@ and prints `Scheduled <job> (<schedule>, UTC) for automation '<automation>'.` fo
 - **Re-applying** replaces the factory's jobs: every job whose name starts with
   `of-<factory>.` is removed, then the wanted ones are created, so an `@every` interval starts
   counting again.
-- **Fire one by hand** with `hermes factory run <factory> --automation <name>`, which is what the
-  job's script runs. The run's request is the automation's body, read from the applied factory.
+- **Fire one by hand** with `hermes factory run <factory> --automation <name>`. The job's script
+  runs the same command written as one `--automation=<name>` word, so a name that starts with `-`
+  still reaches it. The run's request is the automation's body, read from the applied factory.
 - **One open run per automation.** While the last run an automation started is `running`,
   `waiting` or `paused`, a firing starts nothing: it prints
-  `Skipped: run <run> started by automation '<name>' is still <status>.` and exits 0.
+  `Skipped: run <run> started by automation '<name>' is still <status>.` and exits 0. Skipped
+  firings are counted on the run that blocked them, and `hermes factory status <run>` shows them
+  as `Skipped firings: <n> (last <time>)`.
 - **See the jobs** with `hermes cron list` (`--all` includes disabled and completed jobs).
   `hermes factory status <run>` shows `Automation: <name>` for a run an automation started, and
   `status --json` has `automation` on every run.

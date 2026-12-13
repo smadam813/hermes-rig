@@ -1,5 +1,5 @@
 """Sort a factory into what this runtime honours, accepts without enforcing, or refuses."""
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -74,7 +74,9 @@ class _Report:
 
 
 def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: bool,
-             environ: Mapping[str, str] | None = None) -> list[Finding]:
+             environ: Mapping[str, str] | None = None, scheduled: Sequence[str] = ()) -> list[Finding]:
+    """`scheduled` names the automations `automations.plan` gives at least one cron job (the caller plans, so this
+    module never imports automations)."""
     r = _Report(settings)
     factory = tree.factory.data if tree.factory is not None else {}
     F = "factory.yaml"
@@ -86,7 +88,6 @@ def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: boo
     if blueprint is not None:
         gates = sum(len(s.gates) for s in blueprint.stages.values())
         honoured.append(f"blueprint with {_plural(len(blueprint.stages), 'stage')} and {_plural(gates, 'gate')}")
-    scheduled = [n for n, d in tree.automations.items() if any(_is_schedule(t) for t in _list(d.data.get("triggers")))]
     if scheduled:
         honoured.append(_plural(len(scheduled), "schedule automation") + f": {', '.join(sorted(scheduled))}")
     if tree.scorers:

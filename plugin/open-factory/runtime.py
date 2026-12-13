@@ -193,6 +193,8 @@ class Runtime:
             open_run = one(c, f"SELECT id, status FROM runs WHERE factory=? AND automation=? AND status IN ({marks}) "
                               "ORDER BY created_at DESC, id DESC LIMIT 1", compiled.slug, automation, *OPEN_RUN)
         if open_run is not None:
+            with self.store.tx() as c:   # recorded on the run in the way, so `status <run>` can show it
+                event(c, open_run["id"], "firing_skipped", automation=automation)
             raise RunError("automation_active",
                            f"Run {open_run['id']} of automation '{automation}' is still {open_run['status']}.",
                            run=open_run["id"], status=open_run["status"])
@@ -804,10 +806,16 @@ class Runtime:
             gate = one(c, "SELECT name FROM gates WHERE run_id=? AND state='open' ORDER BY id DESC LIMIT 1",
                        run["id"])
             waiting_on = f"a person: gate {gate['name'] if gate else ''}"
+        skipped = one(c, "SELECT COUNT(*) AS n, MAX(at) AS last FROM events WHERE run_id=? AND kind='firing_skipped'",
+                      run["id"])
         out = {"run": run["id"], "factory": run["factory"], "automation": run["automation"] or "",
                "status": run["status"], "request": run["request"],
                "stage": stage, "waiting_on": waiting_on, "task": (newest["task_id"] if newest else None) or "",
-               "pause_reason": run["pause_reason"], "created_at": run["created_at"], "visits": []}
+               "pause_reason": run["pause_reason"], "created_at": run["created_at"],
+               "skipped_firings": skipped["n"],
+               "last_skipped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(skipped["last"]))
+               if skipped["n"] else "",
+               "visits": []}
         if visits:
             for v in rows(c, "SELECT * FROM visits WHERE run_id=? ORDER BY id", run["id"]):
                 gates = [{"name": g["name"], "state": g["state"], "question": g["question"], "answer": g["answer"]}
