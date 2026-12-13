@@ -1,29 +1,34 @@
 """Runs: start, and queue the board tasks that do the work (store first, board second)."""
 import json
+import os
 import secrets
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 try:
     from . import compile as compiler, engine, paths, prompts, repos
-    from .board import ACTOR as BOARD_ACTOR
+    from .board import ACTOR as BOARD_ACTOR, Board
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
     from .store import Store, event, insert, one, rows, update
+    from .support import load_settings
 except ImportError:
     import compile as compiler
     import engine
-    from board import ACTOR as BOARD_ACTOR
+    from board import ACTOR as BOARD_ACTOR, Board
     import paths
     import prompts
     import repos
     from prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from resolve import slug as slugify
     from store import Store, event, insert, one, rows, update
+    from support import load_settings
 
-__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RunError", "Runtime"]
+__all__ = ["MAX_OUTPUT_CHARS", "MAX_REQUEUES", "NO_ANSWER", "RunError", "Runtime", "default_runtime",
+           "log_exception"]
 
 MAX_REQUEUES = 2   # rule 9: a stage that ends without a legal advance is queued again at most this often
 ACTIVE_RUN = ("running", "waiting")
@@ -37,6 +42,18 @@ class RunError(Exception):
     def __init__(self, code: str, message: str = ""):
         super().__init__(message or code)
         self.code = code
+
+
+def log_exception(context: str) -> None:
+    """Append `context` and the exception being handled to $OPEN_FACTORY_HOME/plugin.log. Never raises."""
+    try:
+        path = paths.home() / "plugin.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{stamp} pid {os.getpid()} {context}\n{traceback.format_exc()}")
+    except Exception:
+        pass
 
 
 def _internal(exc: Exception) -> dict:
@@ -510,9 +527,8 @@ class Runtime:
                                after_task=task_id, note=prompts.REQUEUE_NOTE, created_at=now)
                         event(c, run["id"], "task_requeued", task=task_id, stage=a["stage"], attempt=a["attempt"] + 1)
                     else:
-                        reason = f"{a['stage']}: finished {a['attempt']} times without calling factory_advance"
-                        update(c, "runs", run["id"], status="paused", pause_reason=reason, updated_at=now)
-                        event(c, run["id"], "run_paused", reason=reason)
+                        self._pause(c, run["id"],
+                                    f"{a['stage']}: finished {a['attempt']} times without calling factory_advance")
             if ends_run and run["status"] in ACTIVE_RUN:
                 update(c, "runs", run["id"], status="done", updated_at=now)
                 event(c, run["id"], "run_done", task=task_id, summary=summary)
@@ -527,6 +543,50 @@ class Runtime:
             run = one(c, "SELECT * FROM runs WHERE id=?", a["run_id"])
             if run["status"] not in ACTIVE_RUN:
                 return
-            why = f"task {task_id} was blocked: {reason}"
-            update(c, "runs", run["id"], status="paused", pause_reason=why, updated_at=self.now())
-            event(c, run["id"], "run_paused", reason=why)
+            self._pause(c, run["id"], f"task {task_id} was blocked: {reason}")
+
+    def _pause(self, c, run_id: str, reason: str) -> None:
+        update(c, "runs", run_id, status="paused", pause_reason=reason, updated_at=self.now())
+        event(c, run_id, "run_paused", reason=reason)
+
+    # --- Reconcile: catch up with the board when a hook was missed ------------------------------
+
+    def reconcile(self) -> None:
+        """For every running or waiting run: queue what is due, then notice board tasks that finished, were
+        blocked or were archived without the hook reaching the store. One run's failure does not stop the rest."""
+        with self.store.tx() as c:
+            run_ids = [r["id"] for r in rows(c, "SELECT id FROM runs WHERE status IN (?, ?) ORDER BY created_at, id",
+                                             *ACTIVE_RUN)]
+        for run_id in run_ids:
+            try:
+                self._reconcile_run(run_id)
+            except Exception:
+                log_exception(f"reconcile {run_id}")
+
+    def _reconcile_run(self, run_id: str) -> None:
+        self.materialize(run_id)
+        with self.store.tx() as c:
+            run = one(c, "SELECT * FROM runs WHERE id=?", run_id)
+            current = rows(c, "SELECT * FROM assignments WHERE run_id=? AND task_id IS NOT NULL "
+                              "AND state IN ('active', 'gated', 'handed_off') ORDER BY id", run_id)
+        for a in current:
+            info = self.board.show(run["board"], a["task_id"])
+            if info.status == "done":
+                self.task_completed(a["task_id"], info.summary)
+            elif info.status == "blocked" and a["state"] != "gated":   # a gated task waits at its gate
+                self.task_blocked(a["task_id"], "found blocked")
+            elif info.status == "archived":
+                with self.store.tx() as c:
+                    if one(c, "SELECT status FROM runs WHERE id=?", run_id)["status"] in ACTIVE_RUN:
+                        self._pause(c, run_id, f"task {a['task_id']} was archived")
+
+
+_default: Runtime | None = None
+
+
+def default_runtime() -> Runtime:
+    """The runtime over the shared store, the real board and the plugin settings; one per process."""
+    global _default
+    if _default is None:
+        _default = Runtime(Store(), Board(), load_settings())
+    return _default

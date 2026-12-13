@@ -1,4 +1,4 @@
-"""Every piece of text a worker reads: task titles and bodies."""
+"""Every piece of text a worker reads: task titles and bodies, tool answers, the system-prompt section."""
 try:
     from .blueprint import Edge, Stage
 except ImportError:
@@ -156,3 +156,25 @@ def gate_opened_instructions(gate: str) -> str:
     return (f"Gate `{gate}` is open and this task is now waiting for a person to answer it. Stop now: call no "
             "more tools and do not complete the task. When the answer arrives the task runs again and "
             "factory_status will show it.")
+
+
+# --- The system-prompt section every worker sees while its task belongs to a run ----------------
+
+SECTION = """\
+You are working inside an Open Factory run. The factory's blueprint decides what happens, and
+these tools are how you take part:
+
+- factory_status: call this first, and again whenever you are unsure. It tells you which stage
+  you are doing, what the stage asks for, and which stages may come next.
+- factory_advance: call this when the stage's work is done. Give the stage's outputs in
+  `outputs`. If factory_status says you choose the next stage, give it in `to` and say why in
+  `reason`.
+- factory_gate: call this when a person must decide something the stage declares a gate for.
+
+Rules:
+1. Do only the stage factory_status describes. Do not do later stages early.
+2. Never complete this task before factory_advance has told you to. If it answers "continue",
+   keep working on the stage it describes. If it tells you to complete the task, do that at
+   once and stop.
+3. If a tool tells you to stop, stop: call no more tools and end your turn.
+4. If factory_advance rejects your call, read its message, fix the call and try again."""

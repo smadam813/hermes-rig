@@ -31,7 +31,7 @@ except ImportError:
     from validate import factory_label, validate_path
 
 NAME = "open-factory"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 GROUPS = (("error", "Refused"), ("warning", "Not enforced"), ("info", "Honoured"))
 

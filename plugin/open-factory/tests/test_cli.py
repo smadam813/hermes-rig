@@ -13,7 +13,7 @@ class VersionCommand(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = cli.main(["version"])
         self.assertEqual(code, 0)
-        self.assertEqual(out.getvalue().strip(), "open-factory 0.1.0")
+        self.assertEqual(out.getvalue().strip(), "open-factory 0.2.0")
 
     def test_unknown_subcommand_exits_2(self):
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
