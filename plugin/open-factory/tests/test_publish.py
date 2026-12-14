@@ -51,21 +51,42 @@ class PrText(unittest.TestCase):
         self.assertEqual(both, "Fix it\n\n## Summary\n\nDone.\n\n## Final stage\n\nLeft out: e2e." + tail)
         only = pr_body(request="Fix it", run_id="r1", factory="demo", summary=None, outputs="Left out: e2e.", dirty=False)
         self.assertEqual(only, "Fix it\n\n## Final stage\n\nLeft out: e2e." + tail)
-        # the summary repeats the outputs (different spacing and case): shown once, as the summary
-        same = pr_body(request="Fix it", run_id="r1", factory="demo", summary="All good.  LEFT OUT:\ne2e.",
+        # the outputs are a whole paragraph of the summary (different spacing and case): shown once, as the summary
+        same = pr_body(request="Fix it", run_id="r1", factory="demo", summary="All good.\n\n  LEFT OUT:\ne2e.",
                        outputs="Left out: e2e.", dirty=False)
         self.assertEqual(same.count("e2e"), 1)
         self.assertIn("## Summary", same)
         self.assertNotIn("## Final stage", same)
-        # the summary is a fragment of the outputs: shown once, as the final stage
-        frag = pr_body(request="Fix it", run_id="r1", factory="demo", summary="left out: e2e.",
-                       outputs="Changed x. Left out: e2e.", dirty=False)
-        self.assertNotIn("## Summary", frag)
-        self.assertIn("## Final stage\n\nChanged x. Left out: e2e.", frag)
+        # the summary is a whole paragraph of the outputs: shown once, as the final stage
+        para = pr_body(request="Fix it", run_id="r1", factory="demo", summary="left out: e2e.",
+                       outputs="Changed x.\n\nLeft out: e2e.", dirty=False)
+        self.assertNotIn("## Summary", para)
+        self.assertIn("## Final stage\n\nChanged x.\n\nLeft out: e2e.", para)
+        # equal texts: shown once, as the final stage
+        eq = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs=" DONE. ", dirty=False)
+        self.assertNotIn("## Summary", eq)
+        self.assertIn("## Final stage\n\nDONE.", eq)
+        # a fragment inside a paragraph is not a repeat: both are shown
+        for summary, outputs in (("left out: e2e.", "Changed x. Left out: e2e."), ("The password check passed.", "pass")):
+            both = pr_body(request="Fix it", run_id="r1", factory="demo", summary=summary, outputs=outputs, dirty=False)
+            self.assertIn("## Summary\n\n" + summary, both)
+            self.assertIn("## Final stage\n\n" + outputs, both)
         for blank in (None, "", "  \n"):
             self.assertEqual(pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs=blank,
                                      dirty=False),
                              pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", dirty=False))
+
+    def test_body_stays_under_githubs_limit(self):
+        huge = "word " * 40000
+        body = pr_body(request=huge, run_id="r1", factory="demo", summary=huge + "s", outputs=huge + "o", dirty=True)
+        self.assertLess(len(body), publish.BODY_LIMIT)
+        self.assertEqual(publish.BODY_LIMIT, 65536)
+        self.assertEqual(body.count(publish.CUT_NOTE), 3)
+        self.assertIn("## Summary", body)
+        self.assertIn("## Final stage", body)
+        self.assertTrue(body.endswith(DIRTY))
+        short = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs="Out.", dirty=False)
+        self.assertNotIn(publish.CUT_NOTE, short)
 
 
 class Publish(TmpDirMixin, unittest.TestCase):
@@ -520,6 +541,9 @@ class Publish(TmpDirMixin, unittest.TestCase):
         put("r-first", [("build", "inner", "NESTED"), ("", "build", "ROOT-1"), ("", "ship", "ROOT-2"),
                         ("build", "inner", "NESTED-AGAIN")])
         put("r-nested", [("build", "inner", "N-1"), ("build", "inner2", "N-2")])
+        # the last stage recorded nothing: no final stage, never an earlier stage's text
+        put("r-blank", [("", "plan", "PLAN-TEXT"), ("", "handoff", "  ")])
+        put("r-null", [("", "plan", "PLAN-TEXT"), ("", "handoff", None)])
         with self.store.read() as c:
             self.assertEqual(publish._final_outputs(c, {"id": "r-root", "entry_stage": None}), "ROOT-2")
             self.assertEqual(publish._final_outputs(c, {"id": "r-first", "entry_stage": None}), "ROOT-2")
@@ -527,7 +551,10 @@ class Publish(TmpDirMixin, unittest.TestCase):
             self.assertEqual(publish._final_outputs(c, {"id": "r-nested", "entry_stage": "inner"}), "N-2")
             self.assertIsNone(publish._final_outputs(c, {"id": "r-nested", "entry_stage": None}))
             self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-blank", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-null", "entry_stage": None}))
             self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": "inner"}))
+
 
 if __name__ == "__main__":
     unittest.main()

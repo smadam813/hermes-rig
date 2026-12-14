@@ -3,6 +3,7 @@
 Never holds a store transaction across a git or gh call: rows are read, the work is done, then each row's
 result is written in its own short transaction. Safe to run twice at once (the hook and reconcile)."""
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,6 +17,9 @@ except ImportError:
     from store import event, one
 
 TITLE_LIMIT = 72
+BODY_LIMIT = 65536     # GitHub refuses a pull request body this long or longer
+SECTION_LIMIT = 20000  # each of the request, summary and final stage; three of them and the rest stay under BODY_LIMIT
+CUT_NOTE = "… (cut to fit a pull request; the full text is in the run's record)"
 
 
 def pr_title(request: str, run_id: str) -> str:
@@ -30,22 +34,37 @@ def _norm(text: str | None) -> str:
     return " ".join((text or "").split()).casefold()
 
 
+def _paragraphs(text: str | None) -> list[str]:
+    return [p for p in (_norm(part) for part in re.split(r"\n\s*\n", text or "")) if p]
+
+
+def _repeats(inner: str | None, outer: str | None) -> bool:
+    """True when `inner` is `outer` again, or whole paragraphs of it in order (spacing and case aside). A phrase
+    inside a paragraph is not a repeat: "pass" does not repeat "The password check passed."."""
+    a, b = _paragraphs(inner), _paragraphs(outer)
+    return bool(a) and any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= SECTION_LIMIT else text[:SECTION_LIMIT - len(CUT_NOTE) - 2].rstrip() + "\n\n" + CUT_NOTE
+
+
 def pr_body(*, request: str, run_id: str, factory: str, summary: str | None, outputs: str | None = None,
             dirty: bool) -> str:
-    """The request, then the summary and/or the final stage's outputs (a text the other repeats is shown once),
-    the "Opened by" line, and a note when uncommitted changes were left behind."""
-    parts = [(request or "").strip()] if (request or "").strip() else []
-    s, o = _norm(summary), _norm(outputs)
-    show_summary, show_outputs = bool(s), bool(o)
-    if s and o:
-        if s in o:
+    """The request, then the summary and/or the final stage's outputs (one that repeats the other is shown once),
+    the "Opened by" line, and a note when uncommitted changes were left behind. The request, summary and outputs
+    are each cut to SECTION_LIMIT characters, so the body stays under GitHub's BODY_LIMIT."""
+    parts = [_cut((request or "").strip())] if (request or "").strip() else []
+    show_summary, show_outputs = bool(_norm(summary)), bool(_norm(outputs))
+    if show_summary and show_outputs:
+        if _repeats(summary, outputs):
             show_summary = False
-        elif o in s:
+        elif _repeats(outputs, summary):
             show_outputs = False
     if show_summary:
-        parts += ["## Summary", summary.strip()]
+        parts += ["## Summary", _cut(summary.strip())]
     if show_outputs:
-        parts += ["## Final stage", outputs.strip()]
+        parts += ["## Final stage", _cut(outputs.strip())]
     parts.append(f"---\nOpened by open-factory. Factory: {factory}. Run: {run_id}.")
     if dirty:
         parts.append("Uncommitted changes were left in the run's worktree and are not part of this pull request.")
@@ -77,7 +96,7 @@ def _summary(c, run_id: str) -> str | None:
 
 
 def _final_outputs(c, run) -> str | None:
-    """What the last finished stage of the run's own bottom scope recorded (`run`: its runs row, or any mapping
+    """What the last finished stage of the run's own bottom scope recorded, None when it recorded nothing (`run`: its runs row, or any mapping
     with "id" and "entry_stage").
 
     The bottom scope is the scope whose end ends the run: the root scope ("") for a run started at the
@@ -93,9 +112,10 @@ def _final_outputs(c, run) -> str | None:
         if entry is None:
             return None
         scope = entry["scope"]
-    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope=? "
-                  "AND TRIM(COALESCE(outputs, '')) != '' ORDER BY id DESC LIMIT 1", run["id"], scope)
-    return last["outputs"] if last is not None else None
+    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope=? ORDER BY id DESC LIMIT 1",
+               run["id"], scope)
+    # The last stage recorded nothing (a stage may declare no outputs): no final stage, never an earlier one's text.
+    return last["outputs"] if last is not None and (last["outputs"] or "").strip() else None
 
 
 def _attempt(github, run, row, summary: str | None, outputs: str | None = None) -> dict:
