@@ -437,3 +437,4 @@ def fire_files(extra: dict[str, str] | None = None) -> dict[str, str]:
     }
     files.update(extra or {})
     return files
+TEMPLATE = EXAMPLES.parent / "templates" / "base"
