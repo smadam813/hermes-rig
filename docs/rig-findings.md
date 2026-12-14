@@ -520,6 +520,11 @@ Re-runs of the earlier scripts on this build: `sh rig/e2e/01-linear.sh` passed (
 21 s to `done`, no job or script left after `remove`); `sh rig/verify.sh` printed
 `all checks passed`.
 
+After the review fixes on PR #1 (apply clones or fetches before it changes anything, the fetch
+lock, stray commits failing instead of skipping, e2e cleanup keeping a clone it did not make),
+`sh rig/e2e/08-github.sh` passed again: run `r638a4d96` opened pull request #2, which cleanup
+closed; nothing was left behind.
+
 Still to watch in longer use:
 
 - The completion hook runs the push and `gh` synchronously, in whichever process commits the
@@ -530,10 +535,7 @@ Still to watch in longer use:
   same repository, but then fetches over SSH, and the rig has no SSH key, so apply is refused with
   `E_REPO_UNREACHABLE` (apply fetches first). Apply clones over https, so this only arises for a
   clone made by hand.
-- Two runs started at the same moment fetch into one clone; two simultaneous `git fetch` runs can
-  fail on a ref lock, and the run that loses is refused with `fetch_failed` (start it again).
-- Whether Hermes passes `GH_TOKEN` through to a worker's terminal (check 11, still open), and
-  that the token appears nowhere in `plugin.log`, `runs.db`, `compiled.json` or the clone's
-  `.git/config`.
-- That the script's cleanup leaves no open pull request or `factory/` branch in the test
-  repository, and restores the container's settings file.
+- Two runs started at the same moment on one GitHub repository fetch into one clone. Since
+  3e6b2e3 `repos.fetch` holds a lock on the clone (`.git/open-factory-fetch.lock`), so the second
+  waits instead of losing git's ref lock and being refused with `fetch_failed`. The unit test
+  holds the lock from another descriptor; two real runs started together have not been tried.

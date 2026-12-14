@@ -85,8 +85,10 @@ severity is the report group: `error` = Refused, `warning` = Not enforced, `info
 modules read defensively and report problems as findings; they do not raise on malformed input.
 
 **Apply** (`compile.py`): one Hermes profile per worker (`of-<factory>-<worker>`), one board
-(`of-<factory>`), a compiled copy of the factory, scratch git repositories, and, through
-`automations.py`, one Hermes cron job per schedule trigger.
+(`of-<factory>`), a compiled copy of the factory, a clone of each repository marked `github: true`
+in settings (`github.py` asks GitHub about it) and a scratch git repository for every other one, and,
+through `automations.py`, one Hermes cron job per schedule trigger. A finished run's branch is pushed
+and its pull request opened by `publish.py`.
 
 **Run** (`runtime.py`, class `Runtime`): the Hermes Kanban board is the scheduler, and the plugin's
 SQLite store (`store.py`, `/opt/data/open-factory/runs.db`) is the truth about where a run is.
