@@ -296,7 +296,9 @@ and suggest folding that into the reviewer's instructions instead.
   step does nothing. The folder holds a short README so it exists in git.
 - One script per repository, `rig/hermes/toolchains/<owner>-<name>.sh`, written by the skill:
   POSIX `sh`, `set -eu`, safe to run in a fresh image layer. Versions are pinned to what the
-  repository declares.
+  repository declares. A download from outside the distribution's package manager is checked
+  against a checksum or a signature when upstream publishes one, as the `gh` install does. The
+  script installs tools only; it never fetches or runs the repository's own code.
 - **Where a tool goes.** A tool the image does not have at all (Go, say) is installed into
   `/opt/toolchains/<owner>-<name>/`, never into a system location. The repo guide's setup
   commands put that folder's `bin` first on `PATH`, and `prove.sh` runs the same setup commands,
@@ -308,13 +310,10 @@ and suggest folding that into the reviewer's instructions instead.
   repository pins. If they fail because of the version, the script installs the pinned version
   into the same per-repository folder, used through `PATH` as above. The image's own copy is
   never replaced or shadowed for other processes.
-  A download from outside the distribution's package manager is checked against a checksum or a
-  signature when upstream publishes one, as the `gh` install does. The script installs tools only;
-  it never fetches or runs the repository's own code.
 - The image already has Node, npm, make, gcc, git and `gh`. Python is present but sealed (no
   `pip`): a Python repository's script installs a way to make virtual environments (for example
-  `uv`, into the repository's toolchain folder), and the repo guide's setup command creates the environment
-  inside the worktree.
+  `uv`, into the repository's toolchain folder), and the repo guide's setup command creates the
+  environment inside the worktree.
 - Dependencies of the repository itself (`npm ci`, `go mod download`, creating a virtual
   environment) are not baked in. They are **setup commands** in the repo guide, run by a worker at
   the start of its stage, because every run gets a fresh worktree.
