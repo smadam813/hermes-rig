@@ -1,0 +1,8 @@
+schemaVersion: '0.1'
+name: github-demo
+description: One worker that commits one small file to a GitHub repository. The end-to-end script (rig/e2e/08-github.sh) fills in the repository.
+repositories:
+  - owner: OWNER
+    name: NAME
+workerDefaults:
+  model: auto

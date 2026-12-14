@@ -478,3 +478,38 @@ Afterwards `sh rig/checks/05-cron-script.sh` printed `open-factory 0.4.0` and `R
 printed `No factories applied.` and `hermes cron list --all` printed
 `No scheduled jobs in profile 'default'.` The per-run model (`kanban create --model`) was not
 exercised: every model maps to the one local model here, so the plugin never passes it.
+
+## End-to-end: real repositories
+
+Date: 2026-12-13. Same image and model, plugin `open-factory 0.5.0`, the stack mounting this
+checkout. The script is `sh rig/e2e/08-github.sh`, with the demo factory `factories/local/github-demo`
+(one worker, `committer`, `workerRole: foreman`; the script writes a copy naming `$OF_E2E_REPO`).
+
+**Result: SKIPPED.** `GH_TOKEN` and `OF_E2E_REPO` are not set in `.env`, so the script printed
+`RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)` and exited 0. The pass path (clone, run,
+push, pull request, `publish`, cleanup) has not been run, so the spec's requirement 6.10.7 is still
+not met, and `gh` has never been run against GitHub: nothing is observed yet about how it differs
+from the assumptions of check 12 and the plugin's `github.py`. (The demo factory does validate:
+`hermes factory validate /factories/local/github-demo` printed `OK`, with the placeholder
+repository listed as a scratch repository under "Not enforced".)
+
+Re-runs of the earlier scripts on this build: `sh rig/e2e/01-linear.sh` passed (`r162d6766`, 66 s,
+0 requeues); `sh rig/e2e/07-cron.sh` passed (`raed7e5d0`, started 40 s after the scheduled minute,
+21 s to `done`, no job or script left after `remove`); `sh rig/verify.sh` printed
+`all checks passed`.
+
+For the first real run (`OF_E2E_REPO` and `GH_TOKEN` set, then `docker compose up -d --build`),
+watch for:
+
+- The completion hook runs the push and `gh` synchronously, in whichever process commits the
+  board change, for up to the git and `gh` time limits. A slow GitHub delays that process (and so
+  the dispatch tick) by that long; the run is already `done` and does not wait, but check that the
+  gateway stays responsive.
+- A clone whose `origin` is an ssh URL (`git@github.com:owner/name.git`) is recognised as the
+  same repository, but then fetches over SSH, and the rig has no SSH key, so the run would be
+  refused with `fetch_failed`. Apply clones over https, so this only arises for a clone made by hand.
+- Whether Hermes passes `GH_TOKEN` through to a worker's terminal (check 12, still open), and
+  that the token appears nowhere in `plugin.log`, `runs.db`, `compiled.json` or the clone's
+  `.git/config`.
+- That the script's cleanup leaves no open pull request or `factory/` branch in the test
+  repository, and restores the container's settings file.

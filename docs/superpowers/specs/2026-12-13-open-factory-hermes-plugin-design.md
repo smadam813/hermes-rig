@@ -39,6 +39,7 @@ plugin must be a general engine; all domain knowledge lives in factory files.
 - GitHub or any other forge access. The rig is fully local: no credentials in the
   container, work happens in scratch repositories, "open a pull request" means "commit
   to a branch".
+  Changed on 2026-12-13 for repositories marked github: true; see 2026-12-13-real-repositories-design.md.
 - Event- and webhook-triggered automations, custom webhooks, integrations (Slack,
   Linear, Jira), MCP servers, cloud providers.
 - Runners (sandbox OS, image, compute shape) and enforced network policy.
@@ -181,6 +182,8 @@ reach local services. What open internet does allow: a worker can fetch and run
 anything public, and could send out whatever is inside the container (the scratch
 repositories). That is accepted for this test rig; do not put private code or secrets
 in it without revisiting this.
+
+Changed on 2026-12-13 for repositories marked github: true; see 2026-12-13-real-repositories-design.md.
 
 ### Other services and storage
 
