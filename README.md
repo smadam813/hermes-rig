@@ -1,4 +1,4 @@
-# akeech-infra: a factory rig for Hermes
+# hermes-rig: a factory rig for Hermes
 
 This repository runs [Hermes Agent](https://github.com/NousResearch/hermes-agent) v1.0.3 in
 Docker Compose, sealed off from the Mac, using the local oMLX model server for inference.

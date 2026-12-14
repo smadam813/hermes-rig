@@ -126,7 +126,7 @@ tuning knobs.
 My call; the builder may adjust names.
 
 ```text
-akeech-infra/
+hermes-rig/
 ├── compose.yaml
 ├── .env.example                 # web UI sign-in values; .env is gitignored
 ├── rig/
