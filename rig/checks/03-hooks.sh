@@ -1,9 +1,9 @@
 #!/bin/sh
 # Check 3: what do kanban_task_claimed / _completed / _blocked hooks receive, and in which process?
-# Temporarily adds tracing to the plugin (restored from git at the end).
+# Temporarily adds tracing to the plugin (restored from git at the end, in the plugin's submodule).
 . "$(dirname "$0")/lib.sh"
 P=of-check-a; B=of-check; INIT=plugin/open-factory/__init__.py
-trap 'git checkout -- "$INIT"' EXIT
+trap 'git -C plugin/open-factory checkout -- __init__.py' EXIT
 cat >> "$INIT" <<'PY'
 
 
@@ -48,6 +48,6 @@ n=$(h sh -c 'grep -c . /opt/data/open-factory/hook-trace.jsonl' 2>/dev/null)
 drop_board "$B"
 h rm -f /opt/data/open-factory/hook-trace.jsonl
 [ "${KEEP:-}" = 1 ] || drop_profile "$P"
-git checkout -- "$INIT"; docker compose restart hermes >/dev/null 2>&1
+git -C plugin/open-factory checkout -- __init__.py; docker compose restart hermes >/dev/null 2>&1
 for k in claimed completed blocked; do :; done
 if [ "${n:-0}" -ge 3 ]; then echo "RESULT: yes"; elif [ "${n:-0}" -gt 0 ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

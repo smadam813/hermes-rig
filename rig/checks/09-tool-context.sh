@@ -4,10 +4,10 @@
 #  - whether `hermes kanban comment|create|block` work from inside the handler (own running task)
 #  - whether a CLI block fires kanban_task_blocked, and whether the worker stops
 #  - whether a plugin system-prompt section reaches a board worker's session
-# Temporarily adds a probe tool to the plugin (restored from git at the end).
+# Temporarily adds a probe tool to the plugin (restored from git at the end, in the plugin's submodule).
 . "$(dirname "$0")/lib.sh"
 P=of-check-a; B=of-check; INIT=plugin/open-factory/__init__.py; OUT=/opt/data/open-factory/probe.jsonl
-trap 'git checkout -- "$INIT"' EXIT
+trap 'git -C plugin/open-factory checkout -- __init__.py' EXIT
 cat >> "$INIT" <<'PY'
 
 
@@ -101,5 +101,5 @@ import json,sys
 for t in json.load(sys.stdin): print(t.get("id"), t.get("status"), t.get("title"))'
 say "probe.jsonl"; h cat "$OUT"
 [ "${KEEP:-}" = 1 ] || { sleep 60; drop_board "$B"; h rm -f "$OUT"; drop_profile "$P"; }
-git checkout -- "$INIT"; docker compose restart hermes >/dev/null 2>&1
+git -C plugin/open-factory checkout -- __init__.py; docker compose restart hermes >/dev/null 2>&1
 if [ "$st" = done ]; then echo "RESULT: yes"; else echo "RESULT: no"; fi

@@ -2,8 +2,10 @@
 
 This repository runs [Hermes Agent](https://github.com/NousResearch/hermes-agent) v1.0.3 in
 Docker Compose, sealed off from the Mac, using the local oMLX model server for inference.
-It also holds `open-factory`, a Hermes plugin that reads software factories written to the
-[Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1. The point is to find
+It also runs `open-factory`, a Hermes plugin that reads software factories written to the
+[Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1. The plugin lives in its
+own private repository, `smadam813/hermes-open-factory`, included here as a git submodule at
+`plugin/open-factory`. The point is to find
 out whether a "software factory as code" can run entirely on this machine.
 
 Design: `docs/superpowers/specs/2026-12-13-open-factory-hermes-plugin-design.md`.
@@ -15,6 +17,9 @@ Design: `docs/superpowers/specs/2026-12-13-open-factory-hermes-plugin-design.md`
 - A `.env` file next to `compose.yaml` (gitignored). Copy `.env.example` to `.env` and set
   `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` and `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. These are
   the Webapp sign-in. Secrets go here and nowhere else.
+- The plugin's submodule checked out: clone with `git clone --recurse-submodules`, or run
+  `git submodule update --init` in a clone made without it. An empty `plugin/open-factory`
+  means the stack starts without the plugin.
 
 ## Start, stop, reset
 

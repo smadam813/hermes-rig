@@ -481,19 +481,24 @@ When `factories/generated/<folder-name>/` already exists and records this same `
 
 ## 13. Worked example: this rig's own open-factory plugin
 
-An illustration of the judgement, not a template to copy.
+An illustration of the judgement, not a template to copy. The plugin is its own repository,
+`smadam813/hermes-open-factory`, which this rig checks out as a submodule.
 
-- **Picture.** Python plugin in `plugin/open-factory/`; its unit tests run with the Python already
-  in the image (Hermes's own environment, which has `jsonschema`, `referencing` and
-  `ruamel.yaml`), so no toolchain script. The check would be proven, not assumed: something like
-  `/opt/hermes/.venv/bin/python -m unittest discover -s plugin/open-factory/tests -t plugin/open-factory`.
-- **Left out.** `rig/e2e/*.sh` and `rig/checks/*.sh` drive `docker compose` and the local model
-  from outside the container: sign 2, needs containers.
-- **Conventions** from its `CLAUDE.md`: two import forms in every module; the version changed in
-  three places together; one module per outside command; the unit test command.
-- **Extra worker.** One proposal, a docs keeper, before review: it reads the diff, updates
-  `README.md` for behaviour a user sees and adds to `docs/rig-findings.md` when that applies. A
-  duty reliably dropped when bundled with implementing, so it earns its own hand-off.
+- **Picture.** Python plugin, flat modules at the repository's top, `tests/` beside them; its unit
+  tests run with the Python already in the image (Hermes's own environment, which has
+  `jsonschema`, `referencing` and `ruamel.yaml`), so no toolchain script. The check would be
+  proven, not assumed: something like `/opt/hermes/.venv/bin/python -m unittest discover -s tests -t .`.
+  Some tests read the example factories and the base template from this rig's `/factories` mount,
+  which the container has; say so in the repo guide, since the tests fail outside the rig.
+- **Left out.** The end-to-end and check scripts live in this rig, not in the plugin's repository,
+  and drive `docker compose` and the local model from outside the container: nothing to prove.
+- **Conventions** come from the person, not the repository: the plugin's guide is this rig's
+  `CLAUDE.md`. Two import forms in every module; the version changed in three places together
+  (one of them, `rig/checks/05-cron-script.sh`, in this rig); one module per outside command.
+- **Extra worker.** One proposal, a docs keeper, before review: it reads the diff and writes, in
+  its outputs, what this rig's `README.md` needs for behaviour a user sees, since that guide is
+  not in the plugin's repository. A duty reliably dropped when bundled with implementing, so it
+  earns its own hand-off.
 - **Offered, not recommended.** A conventions reviewer (store first, board second; one module per
   outside command), with the suggestion to fold those rules into the reviewer's instructions
   instead: the reviewer already takes an independent look.

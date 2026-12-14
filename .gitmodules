@@ -1,0 +1,3 @@
+[submodule "plugin/open-factory"]
+	path = plugin/open-factory
+	url = ../hermes-open-factory.git

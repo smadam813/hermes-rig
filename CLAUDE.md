@@ -5,8 +5,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A Docker Compose rig that runs Hermes Agent v1.0.3 (image pinned by digest) sealed off from the Mac,
-with all inference on the local oMLX server (port 8000). It also holds `open-factory`, a Hermes plugin
-that validates and runs software factories written to the Open Factory Spec v0.1. `README.md` is the
+with all inference on the local oMLX server (port 8000). It also runs `open-factory`, a Hermes plugin
+that validates and runs software factories written to the Open Factory Spec v0.1. The plugin is its own
+private repository, `smadam813/hermes-open-factory`, checked out here as a git submodule at
+`plugin/open-factory` (see "Changing the plugin" below); this file stays its developer guide. `README.md` is the
 user guide for every `hermes factory` command; read it before changing behaviour a user sees, and keep
 it in step with the code.
 
@@ -35,8 +37,24 @@ sh .claude/skills/generate-factory/prove.sh owner/name /abs/path/commands.txt   
   from the repository root; an e2e run can take 20 minutes. `KEEP=1` skips cleanup, `TIMEOUT=<s>`
   waits longer. See the README in each folder.
 - `rig/checks/03-hooks.sh` and `09-tool-context.sh` edit `plugin/open-factory/__init__.py` and restore
-  it with `git checkout`, which throws away uncommitted changes to that file.
+  it with `git -C plugin/open-factory checkout`, which throws away uncommitted changes to that file.
 - Always pass `-u hermes` to `docker compose exec`; it runs as root otherwise.
+
+### Changing the plugin
+
+`plugin/open-factory` is a submodule: its own repository, pinned here to one commit. A fresh clone or a
+new worktree needs `git submodule update --init` first (an empty folder means no plugin in the stack and
+no unit tests). To change the plugin:
+
+1. In `plugin/open-factory`, work on a branch (`git -C plugin/open-factory switch -c <branch>`; a
+   submodule checkout starts on a detached HEAD), commit there, and push to `hermes-open-factory`.
+2. Merge it there, then point this repository at the new commit:
+   `git -C plugin/open-factory switch main && git -C plugin/open-factory pull`, then
+   `git add plugin/open-factory` and commit here.
+
+A change that spans both (a plugin change with its README section or e2e script) is two pull requests,
+the plugin's first. `git diff` here shows a plugin change only as a new submodule commit; read the diff
+in the submodule.
 
 ### Seeing a change take effect
 
@@ -61,8 +79,9 @@ sh .claude/skills/generate-factory/prove.sh owner/name /abs/path/commands.txt   
   (model port and public internet allowed, private ranges dropped, fails closed); `hermes` joins it
   with `network_mode: service:firewall`. `config-init` copies `rig/config/` into the volume. `tests`
   is on demand.
-- `plugin/open-factory/`: the plugin. Flat modules, `tests/` beside them, vendored spec schemas in
-  `schemas/` (copied unmodified; do not edit).
+- `plugin/open-factory/`: the plugin, a submodule (`smadam813/hermes-open-factory`). Flat modules,
+  `tests/` beside them, vendored spec schemas in `schemas/` (copied unmodified; do not edit). Its unit
+  tests read the example factories from this repository (`FACTORY_EXAMPLES` in the `tests` service).
 - `factories/examples/`: Warp's examples at a pinned commit, unmodified, in Warp's `v1alpha1`
   dialect. `factories/examples-0.1/`: mechanical translations made by
   `factories/translate-v1alpha1.py`, and the unit tests' conformance fixtures. Never edit either by
