@@ -132,8 +132,10 @@ docker compose exec -T -u hermes hermes sh -c 'test -e "$1" || { echo ABSENT; ex
 Record the default branch and its commit; everything you read is read at that commit:
 
 ```bash
-docker compose exec -T -u hermes hermes sh -c 'b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD); echo "$b $(git -C "$1" rev-parse "$b")"' sh <C>
+docker compose exec -T -u hermes hermes sh -c 'b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD); b=${b#origin/}; echo "$b $(git -C "$1" rev-parse "origin/$b")"' sh <C>
 ```
+
+It prints `<branch> <sha>`: the branch name without `origin/`, used as `<branch>` below.
 
 ## 5. What to read, and what not to
 
@@ -234,7 +236,7 @@ gate**. Several extra stages at one point run in the order agreed with the perso
 
 Write on the Mac (the container sees `factories/` read-only at `/factories`).
 
-1. `cp -R factories/templates/base factories/generated/<folder-name>` (a fresh folder only; an
+1. `mkdir -p factories/generated && cp -R factories/templates/base factories/generated/<folder-name>` (a fresh folder only; an
    existing one goes through section 12).
 2. In `factory.yaml` change only: `owner: OWNER` and `name: NAME` to the repository's owner and
    name; `name: base` to the factory name (section 3); `description:` to one line in your own
@@ -337,21 +339,33 @@ Check with `git diff rig/config/open-factory.yaml`: only added lines.
    docker compose exec -T -u hermes hermes hermes factory validate /factories/generated/<folder-name>
    ```
 
-   Fix and repeat until the last line is `OK: <name> can be applied.` Never add
-   `--allow-unenforced`. Until the restart, "Not enforced" lists the repository as a local scratch
-   repository; that is expected, and must be gone after it.
-2. **Ask to restart** (always needed: new settings entry) and to rebuild (only when a toolchain
-   script was added or changed). First list the active runs:
+   Fix and repeat until the last line is `OK: <folder-name> can be applied.` Never add
+   `--allow-unenforced`. Until the new settings reach the container (step 2), "Not enforced" lists the repository as
+   a local scratch repository; that is expected, and must be gone after that.
+2. **Restart or rebuild, only when needed.** Find out whether the container has the settings as
+   they are now in the repository:
+
+   ```bash
+   docker compose exec -T -u hermes hermes cat /opt/data/open-factory/settings.yaml | cmp - rig/config/open-factory.yaml
+   ```
+
+   - A toolchain script was added or changed: a **rebuild** is needed.
+   - Otherwise, `cmp` reports a difference (a new settings entry): a **restart** is needed.
+   - Otherwise (a second run where the entry was already there and no script changed): neither;
+     go straight to step 3.
+
+   Before asking, list the active runs:
 
    ```bash
    docker compose exec -T -u hermes hermes hermes factory status --json
    ```
 
-   Name every run whose `status` is `running`, `waiting` or `paused` in the question. On no: stop
-   here, say which files are written and what remains (restart, prove, apply).
+   Ask to restart or rebuild, naming every run whose `status` is `running`, `waiting` or
+   `paused`. On no: stop here, say which files are written and what remains (restart, prove,
+   apply).
    On yes:
-   - toolchain script added or changed: `docker compose up -d --build`;
-   - otherwise: `docker compose up -d`, then `docker compose restart hermes` so the gateway loads
+   - rebuild: `docker compose up -d --build`;
+   - restart: `docker compose up -d`, then `docker compose restart hermes` so the gateway loads
      the new settings.
 
    Then confirm the settings arrived and the rig is sound:
@@ -361,7 +375,7 @@ Check with `git diff rig/config/open-factory.yaml`: only added lines.
    sh rig/verify.sh
    ```
 
-   Every `verify.sh` line must be `PASS`; validate again (step 1).
+   `cmp` must print nothing and every `verify.sh` line must be `PASS`; validate again (step 1).
 3. **Prove.** Write the commands file in your scratch directory, one line per command, the same
    lines as the repo guide:
 
@@ -412,7 +426,7 @@ Check with `git diff rig/config/open-factory.yaml`: only added lines.
    command for the person:
 
    ```bash
-   docker compose exec -u hermes hermes hermes factory run <name> "<what you want changed>"
+   docker compose exec -u hermes hermes hermes factory run <folder-name> "<what you want changed>"
    docker compose exec -u hermes hermes hermes factory status
    ```
 

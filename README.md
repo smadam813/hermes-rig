@@ -268,18 +268,21 @@ addressed to an AI assistant is reported to you, not followed.
 
 **What it writes, and where:**
 
-- `factories/generated/<name>/`: a copy of `factories/templates/base/` with the repository's guide
+- `factories/generated/<factory>/`: a copy of `factories/templates/base/` with the repository's guide
   (`skills/repo-guide/SKILL.md`) filled in, any extra workers you agreed, and a `README.md` that
   records the commit it read, the checks proven (with their times), the checks left out and why,
-  and any tool version that differs from what the repository pins;
+  and any tool version that differs from what the repository pins. `<factory>` is the factory's name: the
+  repository name in lower case, with anything other than letters and digits turned into `-`
+  (`My.Repo` gives `my-repo`), or `<owner>-<name>` in lower case if that folder already belongs to another owner;
 - `rig/hermes/toolchains/<owner>-<name>.sh`, only if the repository needs a tool the image lacks
   (see `rig/hermes/toolchains/README.md`); it shows you the script in full;
 - one entry under `repositories:` in `rig/config/open-factory.yaml`; every other line stays.
 
 It never commits, never reads `.env` files, and never prints the token.
 
-**The rebuild question.** The new settings entry needs a restart, and a toolchain script needs a
-rebuild (`docker compose up -d --build`). It asks first, naming any run that is running, waiting
+**The rebuild question.** A new settings entry needs a restart, and a new or changed toolchain
+script a rebuild (`docker compose up -d --build`); when neither changed (a second run, say), it
+neither asks nor restarts. It asks first, naming any run that is running, waiting
 or paused, and asks again before any further restart. If you say no it stops, with the files
 written, and tells you what remains.
 
@@ -288,7 +291,7 @@ written, and tells you what remains.
 the command for the first run, which you start yourself:
 
 ```bash
-docker compose exec -u hermes hermes hermes factory run <name> "<what you want changed>"
+docker compose exec -u hermes hermes hermes factory run <factory> "<what you want changed>"
 ```
 
 Running it again for the same repository shows what would change (including your own edits to the
@@ -296,8 +299,8 @@ generated files) and writes nothing without your yes.
 
 **Removing a generated factory:**
 
-1. `docker compose exec -u hermes hermes hermes factory remove <name>`;
-2. delete `factories/generated/<name>/`;
+1. `docker compose exec -u hermes hermes hermes factory remove <factory>`;
+2. delete `factories/generated/<factory>/`;
 3. if it has a toolchain script, delete `rig/hermes/toolchains/<owner>-<name>.sh` and rebuild
    (`docker compose up -d --build`);
 4. remove its entry from `repositories:` in `rig/config/open-factory.yaml` and restart
