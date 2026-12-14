@@ -11,7 +11,7 @@ None. The project has no dependencies.
 
 ## Checks you must run
 
-- `npm test` passes when the last lines show `# fail 0`.
+- `npm test` passes when it exits 0 and its summary reports `fail 0`.
 
 ## Checks you must not try
 
