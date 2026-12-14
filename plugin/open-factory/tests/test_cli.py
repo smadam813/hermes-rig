@@ -6,7 +6,7 @@ import shlex
 import unittest
 
 import cli
-from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
+from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, FakeGitHub, make_remote, TmpDirMixin, make_tree, plugin_env, run_cli,
                      fire_automation, fire_files, scored_files)
 
 
@@ -551,3 +551,53 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
         code, out, err = run_cli(["score", "rnothing"], board=FakeBoard())
         self.assertEqual((code, out), (2, ""))
         self.assertIn("rnothing", err)
+
+
+class ApplyGitHubOutput(TmpDirMixin, unittest.TestCase):
+    def apply(self, protection="protected", kind="fine-grained", two=False):
+        from github import RepoInfo
+        gh = FakeGitHub()
+        gh.kind = kind
+        repos = [("acme", "app")] + ([("acme", "lib")] if two else [])
+        settings = "model_map:\n  default: local-model\nrepositories:\n"
+        listing = "repositories:\n"
+        for owner, name in repos:
+            key = f"{owner}/{name}"
+            gh.remotes[key] = str(make_remote(self, name))
+            gh.info[key] = RepoInfo("main", protection)
+            settings += f"  {key}:\n    github: true\n"
+            listing += f"  - owner: {owner}\n    name: {name}\n"
+        factory = f'schemaVersion: "0.1"\nname: demo\n{listing}workerDefaults:\n  model: m1\n'
+        root = make_tree(self.tmp, {"factory.yaml": factory})
+        return run_cli(["apply", str(root)], settings_text=settings, board=FakeBoard(), github=gh,
+                       environ={"GH_TOKEN": "github_pat_x"})
+
+    def test_cloned_and_protected(self):
+        code, out, err = self.apply()
+        self.assertEqual(code, 0, err)
+        self.assertIn("Cloned acme/app, default branch main, protected.\n", out)
+        self.assertNotIn("Warning", out)
+
+    def test_unprotected_warns(self):
+        _, out, _ = self.apply("unprotected")
+        self.assertIn("Cloned acme/app, default branch main, not protected.\n", out)
+        self.assertIn("Warning: acme/app's default branch main is not protected: anything holding the token "
+                      "can push to it.\n", out)
+
+    def test_unknown_protection_warns(self):
+        _, out, _ = self.apply("unknown")
+        self.assertIn("Cloned acme/app, default branch main, protection could not be checked.\n", out)
+        self.assertIn("Warning: could not check whether acme/app's default branch main is protected "
+                      "(the token may not be allowed to read that).\n", out)
+
+    def test_classic_token_warning_is_printed_once(self):
+        _, out, _ = self.apply(kind="classic", two=True)
+        self.assertEqual(out.count("Warning: GH_TOKEN does not look like a fine-grained token."), 1)
+        self.assertIn("Cloned acme/lib", out)
+
+    def test_scratch_factory_prints_no_github_lines(self):
+        gh = FakeGitHub()
+        code, out, _ = run_cli(["apply", str(make_tree(self.tmp))], board=FakeBoard(), github=gh)
+        self.assertEqual(code, 0)
+        self.assertNotIn("Cloned", out)
+        self.assertEqual(gh.calls, [])

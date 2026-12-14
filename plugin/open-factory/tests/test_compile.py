@@ -7,7 +7,7 @@ from unittest import mock
 import compile as compiler
 import paths
 from board import BoardError
-from helpers import TmpDirMixin, apply_tree, example_dirs, make_tree
+from helpers import FakeGitHub, TmpDirMixin, apply_tree, commit_file, example_dirs, make_remote, make_tree, remote_seed
 from store import Store, insert
 
 HELPER = "---\nworkerRole: custom\n---\nYou help.\n"
@@ -455,3 +455,116 @@ class ApplyTests(TmpDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TOKEN_ENV = {"GH_TOKEN": "github_pat_x"}
+GITHUB_SETTINGS = {"repositories": {"acme/app": {"github": True}}}
+
+
+class GitHubApply(TmpDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from github import RepoInfo
+        self.remote = make_remote(self)
+        self.gh = FakeGitHub()
+        self.gh.remotes["acme/app"] = str(self.remote)
+        self.gh.info["acme/app"] = RepoInfo("main", "protected")
+
+    def apply(self, root=None, settings=None, **kw):
+        return apply_tree(self, root or _tree(self), settings=settings or GITHUB_SETTINGS, github=self.gh,
+                          environ=TOKEN_ENV, **kw)
+
+    def test_apply_clones_a_github_repository(self):
+        compiled, _, _, settings = self.apply()
+        repo = Path(settings["workspaces_root"]) / "repos" / "acme" / "app"
+        self.assertEqual(compiled.repos, {"acme/app": str(repo)})
+        import repos
+        self.assertEqual(repos.origin_url(repo), str(self.remote))
+        want = {"acme/app": {"default_branch": "main", "protection": "protected", "cloned": True}}
+        self.assertEqual(compiled.github, want)
+        on_disk = json.loads((paths.factories_dir() / "demo" / "compiled.json").read_text())
+        self.assertEqual(on_disk["github"], want)
+
+    def test_apply_again_fetches_and_sees_new_commits(self):
+        import compile as c
+        import repos
+        from helpers import FakeBoard
+        root = _tree(self)
+        compiled, board, store, settings = self.apply(root)
+        commit_file(remote_seed[self.remote], "b.txt", "two")
+        import subprocess
+        subprocess.run(["git", "-C", str(remote_seed[self.remote]), "push", "origin", "HEAD:main"],
+                       capture_output=True, check=True)
+        _, again = c.apply(root, settings=settings, board=board, store=store, github=self.gh, environ=TOKEN_ENV)
+        self.assertFalse(again.github["acme/app"]["cloned"])
+        self.assertEqual(repos.rev(Path(again.repos["acme/app"]), "origin/main"), repos.rev(self.remote, "main"))
+
+    def test_apply_refuses_a_scratch_repository_in_the_way(self):
+        import repos
+        base = self.tmp / "ws"
+        path = base / "repos" / "acme" / "app"
+        repos.ensure_repo(path)
+        before = repos.rev(path, "HEAD")
+        with self.assertRaises(compiler.ApplyRefused) as cm:
+            self.apply(settings={**GITHUB_SETTINGS, "workspaces_root": str(base)})
+        self.assertEqual(cm.exception.code, "E_REPO_CONFLICT")
+        self.assertEqual(str(cm.exception), f"{path} already holds a repository that is not a clone of "
+                                            "acme/app. Move or delete it, then apply again.")
+        self.assertEqual(repos.rev(path, "HEAD"), before)
+
+    def test_apply_recognises_a_clone_whose_origin_is_spelled_differently(self):
+        import subprocess
+        import repos
+        path = self.tmp / "mine"
+        repos.clone(str(self.remote), path)
+        subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin", "git@github.com:ACME/app"],
+                       check=True)
+        self.gh.remotes["acme/app"] = str(self.remote)
+        # the fetch itself needs a reachable origin: point at the remote through the fake's URL
+        subprocess.run(["git", "-C", str(path), "config", "url." + str(self.remote) + ".insteadOf",
+                        "git@github.com:ACME/app"], check=True)
+        compiled, *_ = self.apply(settings={"repositories": {"acme/app": {"github": True, "path": str(path)}}})
+        self.assertFalse(compiled.github["acme/app"]["cloned"])
+
+    def test_apply_clones_a_deferred_github_repository(self):
+        factory = ('schemaVersion: "0.1"\nname: demo\nrepositories:\n  - owner: acme\n    name: app\n'
+                   "    deferred: true\nworkerDefaults:\n  model: m1\n")
+        compiled, _, _, settings = self.apply(_tree(self, {"factory.yaml": factory}))
+        self.assertTrue((Path(compiled.repos["acme/app"]) / ".git").exists())
+        self.assertEqual(compiled.checkout, [])
+        self.assertTrue(compiled.github["acme/app"]["cloned"])
+
+    def test_apply_reports_unreachable(self):
+        self.gh.fail["repo_info"] = "not found"
+        with self.assertRaises(compiler.ApplyRefused) as cm:
+            self.apply()
+        self.assertEqual(cm.exception.code, "E_REPO_UNREACHABLE")
+        self.assertEqual(str(cm.exception), "acme/app: not found")
+
+    def test_apply_reports_a_failed_clone_as_unreachable(self):
+        self.gh.remotes["acme/app"] = str(self.tmp / "nowhere.git")
+        with self.assertRaises(compiler.ApplyRefused) as cm:
+            self.apply()
+        self.assertEqual(cm.exception.code, "E_REPO_UNREACHABLE")
+        self.assertTrue(str(cm.exception).startswith("acme/app: git clone"))
+
+    def test_scratch_factory_makes_no_github_calls(self):
+        apply_tree(self, _tree(self), github=self.gh)
+        self.assertEqual(self.gh.calls, [])
+
+    def test_old_compiled_json_loads_without_github(self):
+        compiled, *_ = self.apply()
+        f = paths.factories_dir() / "demo" / "compiled.json"
+        data = json.loads(f.read_text())
+        del data["github"]
+        f.write_text(json.dumps(data))
+        self.assertEqual(compiler.load_compiled("demo").github, {})
+
+    def test_compiled_json_never_holds_the_token(self):
+        self.apply()
+        self.assertNotIn("github_pat_x", (paths.factories_dir() / "demo" / "compiled.json").read_text())
+
+    def test_remove_leaves_the_clone_in_place(self):
+        compiled, board, store, _ = self.apply()
+        compiler.remove("demo", board=board, store=store)
+        self.assertTrue((Path(compiled.repos["acme/app"]) / ".git").exists())

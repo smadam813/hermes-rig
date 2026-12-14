@@ -2,6 +2,7 @@
 import contextlib
 import os
 import tempfile
+from unittest import mock
 import textwrap
 from pathlib import Path
 
@@ -77,7 +78,35 @@ def make_hermes_root(base: Path) -> Path:
     return root
 
 
-def apply_tree(test, root: Path, settings: dict | None = None, allow_unenforced: bool = False):
+def make_remote(test, name: str = "remote") -> Path:
+    """A local bare repository with one commit on main, standing in for a GitHub remote."""
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", *map(str, args)], capture_output=True, text=True, check=True)
+
+    remote = Path(tempfile.mkdtemp(dir=test.tmp)) / f"{name}.git"
+    git("init", "--bare", "-b", "main", remote)
+    seed = Path(tempfile.mkdtemp(dir=test.tmp)) / "seed"
+    git("clone", remote, seed)
+    commit_file(seed, "a.txt", "one")
+    git("-C", seed, "push", "origin", "HEAD:main")
+    remote_seed[remote] = seed
+    return remote
+
+
+remote_seed: dict = {}   # remote path -> the working clone make_remote seeded it from
+
+
+def commit_file(repo, name: str, text: str) -> None:
+    import subprocess
+    Path(repo, name).write_text(text)
+    for args in (["add", name], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", f"add {name}"]):
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True)
+
+
+def apply_tree(test, root: Path, settings: dict | None = None, allow_unenforced: bool = False,
+               github=None, environ=None):
     """Apply the factory at `root` into fresh folders under test.tmp. Returns (compiled, board, store, settings)."""
     import compile as compiler
     import store as store_mod
@@ -92,17 +121,17 @@ def apply_tree(test, root: Path, settings: dict | None = None, allow_unenforced:
     used.setdefault("workspaces_root", str(base / "workspaces"))
     board, store = FakeBoard(), store_mod.Store()
     validation, compiled = compiler.apply(root, settings=used, board=board, store=store,
-                                          allow_unenforced=allow_unenforced)
+                                          allow_unenforced=allow_unenforced, github=github, environ=environ)
     test.assertTrue(validation.ok, [f.message for f in validation.findings if f.severity == "error"])
     return compiled, board, store, used
 
 
 def run_cli(argv: list[str], settings_text: str = "model_map:\n  default: local-model\n",
-            home: Path | None = None, board=None) -> tuple[int, str, str]:
+            home: Path | None = None, board=None, github=None, environ=None) -> tuple[int, str, str]:
     """Run `hermes factory <argv>` without Hermes.
 
     Settings, the Hermes root and the workspaces live under `home` (a fresh temporary folder unless given,
-    so several calls can share one). `board` replaces the real Board.
+    so several calls can share one). `board` replaces the real Board, `github` the real GitHub; `environ` is merged into os.environ.
     """
     import io
 
@@ -122,14 +151,19 @@ def run_cli(argv: list[str], settings_text: str = "model_map:\n  default: local-
         old_factory = cli.BOARD_FACTORY
         if board is not None:
             cli.BOARD_FACTORY = lambda: board
+        old_github = cli.GITHUB_FACTORY
+        if github is not None:
+            cli.GITHUB_FACTORY = lambda: github
         try:
-            with plugin_env(home, hermes_root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with plugin_env(home, hermes_root), mock.patch.dict(os.environ, environ or {}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 try:
                     code = cli.main(argv)
                 except SystemExit as exc:
                     code = exc.code if isinstance(exc.code, int) else 1
         finally:
             cli.BOARD_FACTORY = old_factory
+            cli.GITHUB_FACTORY = old_github
     return code, out.getvalue(), err.getvalue()
 
 

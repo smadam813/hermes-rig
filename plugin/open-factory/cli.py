@@ -14,6 +14,7 @@ import time
 try:
     from . import compile as compiler, judge, scorers
     from .board import Board, BoardError
+    from .github import GitHub
     from .loader import NotAFactory
     from .repos import RepoError
     from .runtime import RunError, Runtime
@@ -26,6 +27,7 @@ except ImportError:
     import judge
     import scorers
     from board import Board, BoardError
+    from github import GitHub
     from loader import NotAFactory
     from repos import RepoError
     from runtime import RunError, Runtime
@@ -105,6 +107,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
 
 
+GITHUB_FACTORY = GitHub    # tests replace this to avoid running `gh`
 BOARD_FACTORY = Board    # tests replace this to avoid running `hermes`
 JUDGE = judge.complete   # tests replace this to avoid calling a model
 
@@ -150,9 +153,11 @@ def _apply(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    github = GITHUB_FACTORY()
     try:
         v, compiled = compiler.apply(Path(args.path), settings=settings, board=BOARD_FACTORY(), store=Store(),
-                                     allow_unenforced=args.allow_unenforced, force=args.force, environ=os.environ)
+                                     allow_unenforced=args.allow_unenforced, force=args.force, environ=os.environ,
+                                     github=github)
     except NotAFactory as exc:
         print(f"Not a factory: {args.path} ({exc.reason})", file=sys.stderr)
         return 2
@@ -172,7 +177,28 @@ def _apply(args: argparse.Namespace) -> int:
     print(f"Applied {compiled.name}: {len(compiled.profiles)} worker profile(s), board {compiled.board}.")
     for item in compiled.schedules:
         print(f"Scheduled {item['job']} ({item['schedule']}, UTC) for automation '{item['automation']}'.")
+    _print_github(compiled, github)
     return 0
+
+
+PROTECTION_TEXT = {"protected": "protected", "unprotected": "not protected",
+                   "unknown": "protection could not be checked"}
+
+
+def _print_github(compiled, github) -> None:
+    for key, info in compiled.github.items():
+        branch, protection = info["default_branch"], info["protection"]
+        print(f"{'Cloned' if info['cloned'] else 'Fetched'} {key}, default branch {branch}, "
+              f"{PROTECTION_TEXT[protection]}.")
+        if protection == "unprotected":
+            print(f"Warning: {key}'s default branch {branch} is not protected: anything holding the token "
+                  "can push to it.")
+        elif protection == "unknown":
+            print(f"Warning: could not check whether {key}'s default branch {branch} is protected "
+                  "(the token may not be allowed to read that).")
+    if compiled.github and github.token_kind() == "classic":
+        print("Warning: GH_TOKEN does not look like a fine-grained token. Use one scoped to this repository "
+              "with contents and pull-request write only.")
 
 
 def _list(args: argparse.Namespace) -> int:
