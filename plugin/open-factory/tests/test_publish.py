@@ -6,6 +6,7 @@ from unittest import mock
 
 import paths
 from helpers import MINIMAL_FACTORY, FakeGitHub, TmpDirMixin, apply_tree, commit_file, make_remote, make_tree, remote_seed
+import publish
 from publish import TITLE_LIMIT, pr_body, pr_title
 from runtime import Runtime
 from store import one, rows
@@ -43,6 +44,49 @@ class PrText(unittest.TestCase):
             self.assertIn("Run: r1", body)
         self.assertNotIn("## Summary", plain)
         self.assertNotIn(DIRTY, plain)
+
+    def test_body_with_final_stage_outputs(self):
+        tail = "\n\n---\nOpened by open-factory. Factory: demo. Run: r1."
+        both = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(both, "Fix it\n\n## Summary\n\nDone.\n\n## Final stage\n\nLeft out: e2e." + tail)
+        only = pr_body(request="Fix it", run_id="r1", factory="demo", summary=None, outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(only, "Fix it\n\n## Final stage\n\nLeft out: e2e." + tail)
+        # the outputs are a whole paragraph of the summary (different spacing and case): shown once, as the summary
+        same = pr_body(request="Fix it", run_id="r1", factory="demo", summary="All good.\n\n  LEFT OUT:\ne2e.",
+                       outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(same.count("e2e"), 1)
+        self.assertIn("## Summary", same)
+        self.assertNotIn("## Final stage", same)
+        # the summary is a whole paragraph of the outputs: shown once, as the final stage
+        para = pr_body(request="Fix it", run_id="r1", factory="demo", summary="left out: e2e.",
+                       outputs="Changed x.\n\nLeft out: e2e.", dirty=False)
+        self.assertNotIn("## Summary", para)
+        self.assertIn("## Final stage\n\nChanged x.\n\nLeft out: e2e.", para)
+        # equal texts: shown once, as the final stage
+        eq = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs=" DONE. ", dirty=False)
+        self.assertNotIn("## Summary", eq)
+        self.assertIn("## Final stage\n\nDONE.", eq)
+        # a fragment inside a paragraph is not a repeat: both are shown
+        for summary, outputs in (("left out: e2e.", "Changed x. Left out: e2e."), ("The password check passed.", "pass")):
+            both = pr_body(request="Fix it", run_id="r1", factory="demo", summary=summary, outputs=outputs, dirty=False)
+            self.assertIn("## Summary\n\n" + summary, both)
+            self.assertIn("## Final stage\n\n" + outputs, both)
+        for blank in (None, "", "  \n"):
+            self.assertEqual(pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs=blank,
+                                     dirty=False),
+                             pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", dirty=False))
+
+    def test_body_stays_under_githubs_limit(self):
+        huge = "word " * 40000
+        body = pr_body(request=huge, run_id="r1", factory="demo", summary=huge + "s", outputs=huge + "o", dirty=True)
+        self.assertLess(len(body), publish.BODY_LIMIT)
+        self.assertEqual(publish.BODY_LIMIT, 65536)
+        self.assertEqual(body.count(publish.CUT_NOTE), 3)
+        self.assertIn("## Summary", body)
+        self.assertIn("## Final stage", body)
+        self.assertTrue(body.endswith(DIRTY))
+        short = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs="Out.", dirty=False)
+        self.assertNotIn(publish.CUT_NOTE, short)
 
 
 class Publish(TmpDirMixin, unittest.TestCase):
@@ -380,6 +424,136 @@ class Publish(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_status(), "done")
         self.assertEqual([e["repo"] for e in self.events("pr_opened")], ["acme/app"])
         self.assertEqual([e["repo"] for e in self.events("pr_failed")], ["acme/api"])
+
+    def test_blueprint_run_body_has_final_stage(self):
+        self.gh = FakeGitHub()
+        self.remotes = {"acme/app": make_remote(self, "acme-app")}
+        self.gh.remotes["acme/app"] = str(self.remotes["acme/app"])
+        blueprint = ("blueprint:\n  worker: foreman\n  start: {to: a}\n  stages:\n"
+                     "    a: {worker: foreman, prompt: do a, outputs: a result, to: b}\n"
+                     "    b: {worker: foreman, prompt: do b, outputs: a result, to: end}\n")
+        _, self.fake, self.store, settings = apply_tree(
+            self, make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY + blueprint}),
+            {"repositories": {"acme/app": {"github": True}}}, github=self.gh, environ=TOKEN_ENV)
+        self.rt = Runtime(self.store, self.fake, settings, github=self.gh)
+        self.run_id = self.rt.start_run("demo", "Fix it")
+        self.branch = f"factory/{self.run_id}"
+        self.commit()
+        self.rt.advance("t1", "of-demo-foreman", to="b", outputs="A-OUT")
+        self.rt.advance("t1", "of-demo-foreman", to="end", outputs="B-OUT")
+        self.finish("Done.")
+        [create] = self.gh_calls("create_pr")
+        body = create[5]
+        self.assertIn("## Summary\n\nDone.", body)
+        self.assertIn("## Final stage\n\nB-OUT", body)
+        self.assertNotIn("A-OUT", body)
+
+    def test_no_blueprint_body_unchanged(self):
+        self.start()
+        self.commit()
+        self.finish()
+        [create] = self.gh_calls("create_pr")
+        self.assertEqual(create[5], pr_body(request="Fix the login page\nwith details", run_id=self.run_id,
+                                            factory="demo", summary="Fixed the page.", dirty=False))
+
+    NESTED = ("blueprint:\n  worker: foreman\n  start: {to: build}\n  stages:\n"
+              "    build:\n      worker: helper\n      start: {to: inner}\n      stages:\n"
+              "        inner: {worker: helper, prompt: do inner, outputs: x, to: inner2}\n"
+              "        inner2: {worker: helper, prompt: do inner2, outputs: x, to: end}\n"
+              "      to: handoff\n"
+              "    handoff: {worker: foreman, prompt: do h, outputs: x, to: end}\n")
+
+    def start_nested(self, entry_stage=None):
+        """The NESTED blueprint over one GitHub clone, started at its start or at `entry_stage` (rule 10)."""
+        self.gh = FakeGitHub()
+        self.remotes = {"acme/app": make_remote(self, "acme-app")}
+        self.gh.remotes["acme/app"] = str(self.remotes["acme/app"])
+        files = {"factory.yaml": MINIMAL_FACTORY + self.NESTED,
+                 "workers/helper/worker.md": "---\ndescription: helps\n---\nYou help.\n"}
+        _, self.fake, self.store, settings = apply_tree(
+            self, make_tree(self.tmp, files), {"repositories": {"acme/app": {"github": True}}}, github=self.gh,
+            environ=TOKEN_ENV)
+        self.rt = Runtime(self.store, self.fake, settings, github=self.gh)
+        self.run_id = self.rt.start_run("demo", "Fix it", entry_stage)
+        self.branch = f"factory/{self.run_id}"
+        self.commit()
+
+    def newest_task(self):
+        with self.store.read() as c:
+            return one(c, "SELECT task_id FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1",
+                       self.run_id)["task_id"]
+
+    def done(self, task, summary):
+        self.fake.finish(task, summary)
+        self.rt.task_completed(task, summary)
+
+    def body(self):
+        [create] = self.gh_calls("create_pr")
+        return create[5]
+
+    def test_run_entering_a_nested_scope_first_ends_on_the_root_scope(self):
+        # The nested scope's visits are written before the root scope's first one (a nested-scope stage's
+        # visit is written when it finishes), so the run's first visit is not in its own scope.
+        self.start_nested()
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "helped")
+        task = self.newest_task()
+        self.rt.advance(task, "of-demo-foreman", to="end", outputs="HANDOFF-OUT")
+        self.done(task, "Done.")
+        self.assertEqual(self.run_status(), "done")
+        body = self.body()
+        self.assertIn("## Final stage\n\nHANDOFF-OUT", body)
+        self.assertNotIn("INNER", body)
+
+    def test_run_started_at_a_nested_scope_stage_ends_on_the_root_scope(self):
+        self.start_nested("build")
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "helped")
+        task = self.newest_task()
+        self.rt.advance(task, "of-demo-foreman", to="end", outputs="HANDOFF-OUT")
+        self.done(task, "Done.")
+        self.assertIn("## Final stage\n\nHANDOFF-OUT", self.body())
+
+    def test_run_started_inside_a_nested_scope_ends_there(self):
+        # Rule 10: a run started at `inner` ends at the end of inner's scope, so that scope is its own.
+        self.start_nested("inner")
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "Done.")
+        self.assertEqual(self.run_status(), "done")
+        body = self.body()
+        self.assertIn("## Final stage\n\nINNER2-OUT", body)
+        self.assertNotIn("HANDOFF", body)
+
+    def test_final_outputs_ignore_nested_scope(self):
+        self.start()
+
+        def put(run_id, rows_):
+            with self.store.tx() as c:
+                for scope, stage, out in rows_:
+                    c.execute("INSERT INTO visits (run_id, scope, stage, state, outputs) VALUES (?,?,?,?,?)",
+                              (run_id, scope, stage, "done", out))
+
+        # the order the runtime writes: a nested scope's visits, then the nested-scope stage's own visit
+        put("r-root", [("", "plan", "ROOT-1"), ("build", "inner", "NESTED"), ("", "build", "ROOT-2")])
+        put("r-first", [("build", "inner", "NESTED"), ("", "build", "ROOT-1"), ("", "ship", "ROOT-2"),
+                        ("build", "inner", "NESTED-AGAIN")])
+        put("r-nested", [("build", "inner", "N-1"), ("build", "inner2", "N-2")])
+        # the last stage recorded nothing: no final stage, never an earlier stage's text
+        put("r-blank", [("", "plan", "PLAN-TEXT"), ("", "handoff", "  ")])
+        put("r-null", [("", "plan", "PLAN-TEXT"), ("", "handoff", None)])
+        with self.store.read() as c:
+            self.assertEqual(publish._final_outputs(c, {"id": "r-root", "entry_stage": None}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-first", "entry_stage": None}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-first", "entry_stage": "build"}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-nested", "entry_stage": "inner"}), "N-2")
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-nested", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-blank", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-null", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": "inner"}))
 
 
 if __name__ == "__main__":

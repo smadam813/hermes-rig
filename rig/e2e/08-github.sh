@@ -7,22 +7,13 @@
 # branch deleted, the factory removed and the settings restored. The clone is deleted only if this script made
 # it: one that was already there may belong to your own factory. The token is never printed.
 . "$(dirname "$0")/lib.sh"
-tok=$(h sh -c 'printf %s "${GH_TOKEN:-}"')
-repo=$(h sh -c 'printf %s "${OF_E2E_REPO:-}"')
-if [ -z "$tok" ] || [ -z "$repo" ]; then
-  echo "RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)"; exit 0
-fi
-if ! printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || case "$repo" in *..*) true ;; *) false ;; esac; then
-  echo "OF_E2E_REPO must be owner/name (letters, digits, . _ -; no ..)"; echo "RESULT: fail"; exit 1
-fi
+. "$(dirname "$0")/lib-github.sh"
+github_env
 F=github-demo
 T=/workspaces/e2e-github-demo           # the factory copy
 S=/opt/data/open-factory/settings.yaml
 SAVED=/opt/data/open-factory/settings.yaml.e2e08
 CLONE=/workspaces/repos/$repo
-# redact: replace every occurrence of the token with ***. The token reaches awk through ENVIRON, not -v
-# (-v interprets backslashes and shows the value in the process list).
-redact() { TOK=$tok awk 'BEGIN { t = ENVIRON["TOK"]; n = length(t) } { s = $0; out = ""; while (n > 0 && (i = index(s, t)) > 0) { out = out substr(s, 1, i - 1) "***"; s = substr(s, i + n) } print out s }'; }
 ok=1; run=; url=; armed=; ours=
 # cleanup: runs on exit once the settings were edited (armed); deletes the clone only if this script made it (ours)
 cleanup() {
@@ -40,7 +31,8 @@ cleanup() {
   if [ -n "$run" ] && [ -z "$url" ]; then
     h gh api -X DELETE "repos/$repo/git/refs/heads/factory/$run" 2>&1 | redact >/dev/null || true
   fi
-  h sh -c "[ -f '$SAVED' ] && cp '$SAVED' '$S' && rm -f '$SAVED'; rm -rf '$T' ${ours:+\"$CLONE\"} ${run:+\"/workspaces/runs/$run\"}" 2>/dev/null
+  settings_restore
+  h sh -c "rm -rf '$T' ${ours:+\"$CLONE\"} ${run:+\"/workspaces/runs/$run\"}" 2>/dev/null
   left=$(h sh -c "ls -d '$T' ${ours:+\"$CLONE\"} '$SAVED' 2>/dev/null")
   if [ -n "$run" ] && h gh api "repos/$repo/git/refs/heads/factory/$run" >/dev/null 2>&1; then
     left="$left
@@ -63,14 +55,7 @@ final() {
   echo "RESULT: fail"; exit 1
 }
 
-say "mark $repo as github: true in the container's settings (saved to $SAVED)"
-if h grep -q '^repositories:' "$S"; then
-  fail "the settings already have a repositories key; remove it from rig/config/open-factory.yaml and restart"; final
-fi
-if h test -e "$CLONE"; then echo "$CLONE is already there: it is fetched, and kept afterwards"; else ours=1; fi
-armed=1
-h sh -euc "cp $S $SAVED && printf '\nrepositories:\n  %s:\n    github: true\n' '$repo' >> $S" || { fail "could not edit the settings"; final; }
-owner=${repo%%/*}; name=${repo#*/}
+settings_mark_github
 say "copy the factory to $T for $repo"
 h sh -euc "rm -rf $T && cp -r /factories/local/$F $T && sed -i -e 's/owner: OWNER/owner: $owner/' -e 's/name: NAME/name: $name/' $T/factory.yaml && grep -qF 'owner: $owner' $T/factory.yaml" \
   || { fail "could not prepare $T"; final; }

@@ -1,0 +1,73 @@
+schemaVersion: '0.1'
+name: base
+description: Base template. Plans a change, implements it, reviews it and hands off a summary for the pull request.
+repositories:
+  - owner: OWNER
+    name: NAME
+workerDefaults:
+  model: auto
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: foreman
+      inputs: |
+        The request.
+      outputs: |
+        Scope decision and a short plan: what will change, where, and how it will be checked.
+      prompt: |
+        Read the request and the repo-guide skill. Decide whether this is one pull request's
+        worth of work in this repository. If it is, write a short plan. Do not change any file.
+      gates:
+        scope:
+          when: The request is unclear, or too large for one pull request.
+          prompt: |
+            Say what is unclear or too large, and ask the person to clarify or narrow the request.
+          outputs: |
+            A clarified or narrowed request, or a decision to stop.
+      to:
+        - stage: end
+          when: The request is out of scope for this repository, or the person decided to stop.
+        - stage: implement
+          when: The request is in scope and a plan is written.
+    implement:
+      worker: implementer
+      inputs: |
+        The request, the plan, and any review findings.
+      outputs: |
+        What changed, the commits made, and each check run with its result.
+      prompt: |
+        Follow the repo-guide skill. Make the change the plan describes and add or update
+        tests. Run the setup commands, then every command under "Checks you must run".
+        Commit your work on the current branch. Do not push, do not open a pull request and
+        do not switch branches. If a check fails, fix your change, not the check; if it still
+        fails, say so plainly.
+      to: review
+    review:
+      worker: reviewer
+      inputs: |
+        The request, the plan, the implementer's report, and earlier review findings.
+      outputs: |
+        Findings, split into corrections and matters of taste, and each check run with its result.
+      prompt: |
+        Follow the repo-guide skill. Read the diff of this branch against the request and the
+        plan. Run every command under "Checks you must run" yourself. List findings, separating
+        corrections from matters of taste. Do not change any file.
+      to:
+        - stage: implement
+          when: Corrections remain and the implement stage has been visited fewer than three times.
+        - stage: handoff
+          when: No corrections remain, or the implement stage has already been visited three times.
+    handoff:
+      worker: foreman
+      inputs: |
+        The plan, the implementer's report and the reviewer's findings.
+      outputs: |
+        The pull request summary: what changed, checks run with results, checks left out and why, findings still open.
+      prompt: |
+        Write the summary for the pull request: what changed; each check that was run, with
+        its result; every check listed under "Checks you must not try" in the repo-guide skill,
+        with its reason; and any findings still open. Record it as this stage's outputs.
+      to: end

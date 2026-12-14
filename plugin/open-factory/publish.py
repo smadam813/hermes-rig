@@ -3,6 +3,7 @@
 Never holds a store transaction across a git or gh call: rows are read, the work is done, then each row's
 result is written in its own short transaction. Safe to run twice at once (the hook and reconcile)."""
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,6 +17,9 @@ except ImportError:
     from store import event, one
 
 TITLE_LIMIT = 72
+BODY_LIMIT = 65536     # GitHub refuses a pull request body this long or longer
+SECTION_LIMIT = 20000  # each of the request, summary and final stage; three of them and the rest stay under BODY_LIMIT
+CUT_NOTE = "… (cut to fit a pull request; the full text is in the run's record)"
 
 
 def pr_title(request: str, run_id: str) -> str:
@@ -26,10 +30,41 @@ def pr_title(request: str, run_id: str) -> str:
     return line if len(line) <= TITLE_LIMIT else line[:TITLE_LIMIT - 1] + "…"
 
 
-def pr_body(*, request: str, run_id: str, factory: str, summary: str | None, dirty: bool) -> str:
-    parts = [(request or "").strip()] if (request or "").strip() else []
-    if summary:
-        parts += ["## Summary", summary.strip()]
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def _paragraphs(text: str | None) -> list[str]:
+    return [p for p in (_norm(part) for part in re.split(r"\n\s*\n", text or "")) if p]
+
+
+def _repeats(inner: str | None, outer: str | None) -> bool:
+    """True when `inner` is `outer` again, or whole paragraphs of it in order (spacing and case aside). A phrase
+    inside a paragraph is not a repeat: "pass" does not repeat "The password check passed."."""
+    a, b = _paragraphs(inner), _paragraphs(outer)
+    return bool(a) and any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= SECTION_LIMIT else text[:SECTION_LIMIT - len(CUT_NOTE) - 2].rstrip() + "\n\n" + CUT_NOTE
+
+
+def pr_body(*, request: str, run_id: str, factory: str, summary: str | None, outputs: str | None = None,
+            dirty: bool) -> str:
+    """The request, then the summary and/or the final stage's outputs (one that repeats the other is shown once),
+    the "Opened by" line, and a note when uncommitted changes were left behind. The request, summary and outputs
+    are each cut to SECTION_LIMIT characters, so the body stays under GitHub's BODY_LIMIT."""
+    parts = [_cut((request or "").strip())] if (request or "").strip() else []
+    show_summary, show_outputs = bool(_norm(summary)), bool(_norm(outputs))
+    if show_summary and show_outputs:
+        if _repeats(summary, outputs):
+            show_summary = False
+        elif _repeats(outputs, summary):
+            show_outputs = False
+    if show_summary:
+        parts += ["## Summary", _cut(summary.strip())]
+    if show_outputs:
+        parts += ["## Final stage", _cut(outputs.strip())]
     parts.append(f"---\nOpened by open-factory. Factory: {factory}. Run: {run_id}.")
     if dirty:
         parts.append("Uncommitted changes were left in the run's worktree and are not part of this pull request.")
@@ -60,7 +95,30 @@ def _summary(c, run_id: str) -> str | None:
     return json.loads(done["detail"]).get("summary") if done is not None else None
 
 
-def _attempt(github, run, row, summary: str | None) -> dict:
+def _final_outputs(c, run) -> str | None:
+    """What the last finished stage of the run's own bottom scope recorded, None when it recorded nothing (`run`: its runs row, or any mapping
+    with "id" and "entry_stage").
+
+    The bottom scope is the scope whose end ends the run: the root scope ("") for a run started at the
+    blueprint's start, and for a run started at a stage (rule 10) that stage's own scope, read from the entry
+    stage's visit (stage names are unique in a blueprint, and every visit of a stage carries its scope). It is
+    not the scope of the run's first visit: a nested-scope stage's visit is written when its scope finishes,
+    after the visits inside it, so a run that enters a nested scope first has a nested visit first. Stages
+    inside nested scopes are never taken for the end of the run."""
+    scope = ""
+    if run["entry_stage"]:
+        entry = one(c, "SELECT scope FROM visits WHERE run_id=? AND stage=? ORDER BY id LIMIT 1",
+                    run["id"], run["entry_stage"])
+        if entry is None:
+            return None
+        scope = entry["scope"]
+    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope=? ORDER BY id DESC LIMIT 1",
+               run["id"], scope)
+    # The last stage recorded nothing (a stage may declare no outputs): no final stage, never an earlier one's text.
+    return last["outputs"] if last is not None and (last["outputs"] or "").strip() else None
+
+
+def _attempt(github, run, row, summary: str | None, outputs: str | None = None) -> dict:
     """Push and open the pull request for one row. Runs git and gh; returns the outcome, never raises a
     RepoError or GitHubError (their message, redacted, becomes the error)."""
     dirty = False
@@ -86,7 +144,7 @@ def _attempt(github, run, row, summary: str | None) -> dict:
                 url = github.create_pr(
                     row["repo"], branch=row["branch"], base=row["base"], title=pr_title(run["request"], run["id"]),
                     body=pr_body(request=run["request"], run_id=run["id"], factory=run["factory"], summary=summary,
-                                 dirty=dirty))
+                                 outputs=outputs, dirty=dirty))
             except GitHubError:
                 url = github.find_pr(row["repo"], row["branch"])   # another process opened it first
                 if url is None:
@@ -129,9 +187,10 @@ def publish_run(store, board, github, run_id: str, *, now: Callable[[], float],
         if not todo:
             return []
         summary, task = _summary(c, run_id), _final_task(c, run_id)
+        outputs = _final_outputs(c, run)
     out = []
     for row in todo:
-        result = _write(store, run, row, _attempt(github, run, row, summary), now())
+        result = _write(store, run, row, _attempt(github, run, row, summary, outputs), now())
         if result.pop("changed") and result["state"] == "opened" and task:   # store first, board second
             try:
                 board.comment(run["board"], task, f"Pull request: {result['url']}")
