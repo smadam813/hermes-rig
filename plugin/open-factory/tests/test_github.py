@@ -1,7 +1,9 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from github import GitHub, GitHubError, RepoInfo, redact, same_repo
+from github import GitHub, GitHubError, RepoInfo, redact, same_repo, token
 from helpers import FakeGitHub
 
 
@@ -88,6 +90,17 @@ class GitHubTest(unittest.TestCase):
             gh.find_pr("acme/api", "factory/r1")
         self.assertNotIn("github_pat_SECRET", str(cm.exception))
         self.assertIn("***", str(cm.exception))
+
+    def test_token_falls_back_to_the_gh_config_file(self):
+        # Hermes strips GH_TOKEN from tool subprocesses; the rig writes it to $GH_CONFIG_DIR/hosts.yml.
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "hosts.yml").write_text("github.com:\n    oauth_token: github_pat_FILE\n    git_protocol: https\n")
+            self.assertEqual(token({"GH_CONFIG_DIR": d}), "github_pat_FILE")
+            self.assertEqual(token({"GH_CONFIG_DIR": d, "GH_TOKEN": "github_pat_ENV"}), "github_pat_ENV")
+            self.assertEqual(redact("x github_pat_FILE y", {"GH_CONFIG_DIR": d}), "x *** y")
+            self.assertEqual(GitHub(environ={"GH_CONFIG_DIR": d}).token_kind(), "fine-grained")
+        self.assertEqual(token({"GH_CONFIG_DIR": "/nonexistent"}), "")
+        self.assertEqual(token({}), "")
 
     def test_error_keeps_only_last_300_characters(self):
         gh = GitHub(run=lambda argv, stdin: (1, "", "x" * 1000 + "END"), environ={})

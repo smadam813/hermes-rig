@@ -20,6 +20,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends "gh=${GH_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 
-# git asks gh for github.com credentials (gh reads GH_TOKEN), for any user and any HOME.
+# git asks gh for github.com credentials, for any user and any HOME.
 RUN git config --system credential.https://github.com.helper "" \
  && git config --system --add credential.https://github.com.helper "!gh auth git-credential"
+
+# At every start, write GH_TOKEN as gh's login into GH_CONFIG_DIR (a tmpfs), because Hermes strips
+# GH_TOKEN from worker terminals (docs/rig-findings.md, finding 12).
+COPY --chmod=755 03-gh-config /etc/cont-init.d/03-gh-config

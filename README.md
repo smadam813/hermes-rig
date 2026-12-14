@@ -182,7 +182,10 @@ current default branch, and a finished run ends in a pull request that the plugi
 1. **Make a token.** On GitHub, create a fine-grained personal access token (Settings,
    Developer settings) for **one repository only**, with the permissions Contents and Pull
    requests set to read and write, and nothing else. Use a test repository first.
-2. **Put it in `.env`** (gitignored, next to `compose.yaml`): `GH_TOKEN=<the token>`.
+2. **Put it in `.env`** (gitignored, next to `compose.yaml`): `GH_TOKEN=<the token>`. At every
+   start the container also writes it as `gh`'s login into `/run/gh`, a memory-only folder only
+   the `hermes` user can read, because Hermes removes `GH_TOKEN` from workers' terminals
+   (`docs/rig-findings.md`, finding 12). A changed token takes effect after `docker compose up -d`.
 3. **List the repository** in `rig/config/open-factory.yaml`:
 
    ```yaml
@@ -347,7 +350,7 @@ one-shot approval modes are set to `approve`: inside this container, those runs 
 
 The container holds no credentials, with one optional exception: `GH_TOKEN` from `.env`, which is
 there only so the plugin and `gh` can work with repositories you mark `github: true`. A worker
-can do anything that token can do, and it can read it from its environment. The real limits are
+can do anything that token can do, and it can read it from `gh`'s login in `/run/gh`. The real limits are
 the token's scope (one repository, contents and pull requests only) and the protection of that
 repository's default branch, so set both. Listing a private repository is your decision: the
 container has open internet access, so a worker could send out anything inside it, a clone

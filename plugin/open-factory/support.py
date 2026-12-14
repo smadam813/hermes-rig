@@ -1,14 +1,14 @@
 """Sort a factory into what this runtime honours, accepts without enforcing, or refuses."""
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ruamel.yaml import YAML
 
 try:
-    from . import paths
+    from . import github, paths
     from .findings import Finding, error, info, warning
 except ImportError:
+    import github
     import paths
     from findings import Finding, error, info, warning
 
@@ -176,7 +176,7 @@ def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: boo
         if isinstance(repo, dict) and repo.get("deferred") is True:
             r.not_enforced(F, f"Repository {repo.get('owner')}/{repo.get('name')} is deferred; deferred checkout is not "
                               "enforced (it is prepared like any other repository).")
-    token_set = bool((os.environ if environ is None else environ).get("GH_TOKEN"))
+    token_set = bool(github.token(environ))
     seen_repos: set[str] = set()
     for repo in _list(factory.get("repositories")):
         if not isinstance(repo, dict) or not repo.get("owner") or not repo.get("name"):

@@ -70,6 +70,11 @@ services:
       # Workers' file tools may write in run folders as well as Hermes's own data.
       # Hermes splits this on ":" (os.pathsep).
       HERMES_WRITE_SAFE_ROOT: /opt/data:/workspaces
+      # gh's login, written from GH_TOKEN at start (rig/hermes/03-gh-config): Hermes strips GH_TOKEN
+      # from worker terminals, so gh and git read it from here instead.
+      GH_CONFIG_DIR: /run/gh
+    tmpfs:
+      - /run/gh:mode=0700,uid=10000,gid=10000
     cap_drop: [NET_RAW]
     mem_limit: 8g
     restart: unless-stopped

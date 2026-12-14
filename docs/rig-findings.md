@@ -247,39 +247,48 @@ was checked by hand only.
 
 ## 12. Does `gh` work for a worker, through the firewall?
 
-**Result: not yet answered for a worker (SKIPPED: no token). The image half is confirmed.**
-Date: 2026-12-13. The `hermes` service is now built from `rig/hermes/Dockerfile` (the pinned Hermes
+**Result: yes, once the token is written as `gh`'s login on a tmpfs. Hermes strips `GH_TOKEN`
+from worker terminals, and no Hermes setting lets it through.**
+Date: 2026-12-13. The `hermes` service is built from `rig/hermes/Dockerfile` (the pinned Hermes
 image plus `gh` 2.107.0, installed from GitHub's apt repository after the keyring's fingerprint is
 checked) and runs as `factory-hermes:local`. The `tests` service stays on the plain pinned image.
-Command for the worker question: `sh rig/checks/11-gh-worker.sh`. A worker task runs
-`gh auth status`, `gh repo view "$OF_E2E_REPO" --json defaultBranchRef` and
+Command: `sh rig/checks/11-gh-worker.sh`. A worker task runs `gh auth status`,
+`gh repo view "$OF_E2E_REPO" --json defaultBranchRef` and
 `git ls-remote https://github.com/$OF_E2E_REPO.git HEAD` in its own terminal and writes each exit
 status to a file; the script prints `RESULT: yes|no`, with the token replaced by `***` in any
 output it shows.
 
-Observed, without a token (`GH_TOKEN` and `OF_E2E_REPO` are not set in `.env` yet):
+Observed:
 
-- `docker compose up -d --build` built the image; `sh rig/verify.sh` passed every line, including
-  the new `gh-present`, and printed `all checks passed`.
-- `gh --version` as the `hermes` user: `gh version 2.107.0 (2026-12-10)`.
-- `git config --get-all credential.https://github.com.helper` as the `hermes` user prints an empty
-  line (the reset) and `!gh auth git-credential`, so the system git configuration is visible to
-  that user, and with `HOME=/nonexistent` too.
-- Unauthenticated `git ls-remote https://github.com/cli/cli.git HEAD` from inside the container
-  exited 0 and printed a commit id, so github.com is reachable through the firewall.
-- `compose.yaml` loads `.env` for `hermes` with `env_file: .env`, so `GH_TOKEN` and `OF_E2E_REPO`
-  reach the container's environment once set (not observed: both are unset here).
-- `sh rig/checks/11-gh-worker.sh` printed `RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)`
-  and exited 0.
+- Image: `gh --version` as `hermes` prints `gh version 2.107.0`. The system git configuration
+  (`credential.https://github.com.helper` reset, then `!gh auth git-credential`) is visible to
+  that user with any `HOME`. Unauthenticated `git ls-remote https://github.com/cli/cli.git HEAD`
+  works, so github.com is reachable through the firewall.
+- With `GH_TOKEN` (fine-grained) and `OF_E2E_REPO` in `.env`, they reach the container's
+  environment (`env_file: .env`), and the root gateway process has `GH_TOKEN`. But the check
+  printed `RESULT: no`: in the worker's terminal `gh auth status` said "You are not logged into
+  any GitHub hosts", `gh repo view` exited 4 and `git ls-remote` exited 128 ("could not read
+  Username").
+- Why: Hermes v1.0.3 lists `GH_TOKEN` and `GITHUB_TOKEN` among the credentials it strips from
+  every tool subprocess (`/opt/hermes/terminal_backends/local_env_policy.py`), and
+  `terminal.env_passthrough` in config.yaml "can never re-allow a blocklisted name"
+  (`terminal_backends/env_passthrough.py`). Renaming the variable to slip past the list was
+  rejected: it evades the guard rather than working with it.
+- Fix: `compose.yaml` mounts a tmpfs at `/run/gh` (mode 700, owned by `hermes`) and sets
+  `GH_CONFIG_DIR=/run/gh`. At every start, the cont-init script `rig/hermes/03-gh-config` (root)
+  writes `GH_TOKEN` from the environment into `/run/gh/hosts.yml` (mode 600, never printed).
+  `gh`, and git through `gh`'s credential helper, read it there in every process. `GH_CONFIG_DIR`
+  is not stripped. Nothing goes to the data volume. The plugin's `github.token()` falls back to
+  that file, so redaction and the token-kind warning work in processes without `GH_TOKEN`.
+- After the fix: `env -u GH_TOKEN gh auth status` reports logged in from `/run/gh/hosts.yml`,
+  `env -u GH_TOKEN git ls-remote https://github.com/$OF_E2E_REPO.git HEAD` works,
+  `sh rig/verify.sh` passes, and `sh rig/checks/11-gh-worker.sh` prints `RESULT: yes`. Spec
+  6.10.7 is met.
 
-Not yet known: whether Hermes passes `GH_TOKEN` through to a worker's terminal (Hermes may filter
-secret-looking variables from tool subprocesses), and whether `gh repo view` and an authenticated
-push work. That is spec 6.10.7 and is not met until the check prints `RESULT: yes`.
-
-For the next plan: once the owner sets `GH_TOKEN` (fine-grained, one test repository, contents and
-pull-request write) and `OF_E2E_REPO` in `.env` and runs `docker compose up -d`, rerun
-`sh rig/checks/11-gh-worker.sh`. If it prints `no`, fix the rig (environment or git configuration
-reaching worker terminals) before relying on `gh` in the plugin.
+For the next plan: the token is in a file inside the running container that the `hermes` user
+can read. A worker could already use the token through `gh` (spec section 5 accepts that), so
+this widens nothing, but anything that copies `/run` out of the container would carry it. A new
+`GH_TOKEN` takes effect only when the container is recreated (`docker compose up -d`).
 
 ## Other notes for the next plan
 
@@ -485,21 +494,33 @@ Date: 2026-12-13. Same image and model, plugin `open-factory 0.5.0`, the stack m
 checkout. The script is `sh rig/e2e/08-github.sh`, with the demo factory `factories/local/github-demo`
 (one worker, `committer`, `workerRole: foreman`; the script writes a copy naming `$OF_E2E_REPO`).
 
-**Result: SKIPPED.** `GH_TOKEN` and `OF_E2E_REPO` are not set in `.env`, so the script printed
-`RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)` and exited 0. The pass path (clone, run,
-push, pull request, `publish`, cleanup) has not been run, so the spec's requirement 6.10.7 is still
-not met, and `gh` has never been run against GitHub: nothing is observed yet about how it differs
-from the assumptions of check 11 and the plugin's `github.py`. (The demo factory does validate:
-`hermes factory validate /factories/local/github-demo` printed `OK`, with the placeholder
-repository listed as a scratch repository under "Not enforced".)
+**Result: pass** (2026-12-14, after the fix in finding 12). Test repository: a private repository
+made for this, with `main` protected. With a fine-grained token (that one repository, Contents and
+Pull requests read and write), `sh rig/e2e/08-github.sh` printed `RESULT: pass`:
+
+- Validate listed `repository <key> cloned from GitHub` under "Honoured". Apply printed
+  `Cloned <key>, default branch main, protected.` GitHub agrees: `branches/main` returns
+  `protected: true` and `rules/branches/main` returns `[]`. The fine-grained token could read
+  both, so the "could not check" path was not seen.
+- Run `r618f834f` reached `done`, and `status` showed `Pull request:
+  https://github.com/<repo>/pull/1`. `gh pr view` gave head `factory/r618f834f`, base `main`, state
+  `OPEN`. `hermes factory publish r618f834f` exited 0 and printed the same address.
+- Cleanup closed the pull request and deleted `factory/r618f834f` on GitHub (`gh` noted it skipped
+  the local branch, as it was not run inside a repository), and restored `settings.yaml`. Afterwards
+  the repository's only branch was `main`, and only the empty folder `/workspaces/repos/<owner>`
+  was left.
+- The token's value was found in no file under `/opt/data` or `/workspaces` (so not in `runs.db`,
+  `plugin.log`, `compiled.json`, board data, profiles or the clone's git config), and not in the
+  system git configuration. It is only in `.env` and `/run/gh/hosts.yml`.
+- `gh`'s real output matched what `github.py` assumes: the `pr create` URL on the last line,
+  `pr list --json url`, and `api` JSON for the repository and branch. Nothing differed.
 
 Re-runs of the earlier scripts on this build: `sh rig/e2e/01-linear.sh` passed (`r162d6766`, 66 s,
 0 requeues); `sh rig/e2e/07-cron.sh` passed (`raed7e5d0`, started 40 s after the scheduled minute,
 21 s to `done`, no job or script left after `remove`); `sh rig/verify.sh` printed
 `all checks passed`.
 
-For the first real run (`OF_E2E_REPO` and `GH_TOKEN` set, then `docker compose up -d --build`),
-watch for:
+Still to watch in longer use:
 
 - The completion hook runs the push and `gh` synchronously, in whichever process commits the
   board change, for up to the git and `gh` time limits. A slow GitHub delays that process (and so

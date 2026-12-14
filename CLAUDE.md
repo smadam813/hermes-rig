@@ -138,6 +138,8 @@ SQLite store (`store.py`, `/opt/data/open-factory/runs.db`) is the truth about w
   mapped to the local one by `model_map` in `rig/config/open-factory.yaml`.
 - Secrets go in `.env` (gitignored) and nowhere else. The container holds no credentials except `GH_TOKEN`, for
   repositories marked `github: true`, and has open internet access, so no private code or other
-  secrets go into the rig.
+  secrets go into the rig. Hermes strips `GH_TOKEN` from tool subprocesses, so at start
+  `rig/hermes/03-gh-config` writes it as `gh`'s login into the tmpfs `/run/gh` (`GH_CONFIG_DIR`);
+  plugin code finds the token through `github.token()`, never by reading `GH_TOKEN` directly.
 - The Hermes image stays pinned by digest; the `hermes` service is built from `rig/hermes/Dockerfile`
   on that pin (it adds `gh`).

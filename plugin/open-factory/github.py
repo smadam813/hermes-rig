@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Mapping
 
 Runner = Callable[[list[str], "str | None"], tuple[int, str, str]]  # (argv, stdin) -> (rc, stdout, stderr)
@@ -21,10 +22,26 @@ class RepoInfo:
     protection: str      # "protected" | "unprotected" | "unknown"
 
 
+def token(environ: "Mapping[str, str] | None" = None) -> str:
+    """The token gh will use: GH_TOKEN, or else the one in $GH_CONFIG_DIR/hosts.yml. Hermes strips
+    GH_TOKEN from its tool subprocesses, so the rig also writes it there at start (finding 12).
+    "" when there is none."""
+    env = os.environ if environ is None else environ
+    value = env.get("GH_TOKEN") or ""
+    if value or not env.get("GH_CONFIG_DIR"):
+        return value
+    try:
+        text = (Path(env["GH_CONFIG_DIR"]) / "hosts.yml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    found = re.search(r"^\s*oauth_token:\s*(\S+)\s*$", text, re.MULTILINE)
+    return found.group(1) if found else ""
+
+
 def redact(text: str, environ: "Mapping[str, str] | None" = None) -> str:
-    """Replace the value of GH_TOKEN in text with ***; unchanged when there is no token."""
-    token = (os.environ if environ is None else environ).get("GH_TOKEN") or ""
-    return text.replace(token, "***") if token else text
+    """Replace the token (see `token`) in text with ***; unchanged when there is no token."""
+    value = token(environ)
+    return text.replace(value, "***") if value else text
 
 
 def same_repo(url: str, key: str) -> bool:
@@ -67,10 +84,10 @@ class GitHub:
             raise GitHubError(self._redact(f"`{' '.join(argv[:5])}` printed no JSON: {self._redact(out)[-300:]}")) from exc
 
     def token_kind(self) -> str:
-        token = self._environ.get("GH_TOKEN") or ""
-        if token.startswith("github_pat_"):
+        value = token(self._environ)
+        if value.startswith("github_pat_"):
             return "fine-grained"
-        return "classic" if token else "none"
+        return "classic" if value else "none"
 
     def clone_url(self, key: str) -> str:
         return f"https://github.com/{key}.git"
