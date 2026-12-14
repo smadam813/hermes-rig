@@ -142,7 +142,8 @@ SQLite store (`store.py`, `/opt/data/open-factory/runs.db`) is the truth about w
   one credential, `GH_TOKEN`, for repositories marked `github: true`. Those may be private (the owner
   decided so on 2026-12-13): a worker could send out anything in a clone, so keep the token fine-grained
   to the listed repositories. No other private code or secrets go into the rig. Hermes strips
-  `GH_TOKEN` from tool subprocesses, so at start `rig/hermes/03-gh-config` writes it as `gh`'s login into the tmpfs `/run/gh` (`GH_CONFIG_DIR`);
-  plugin code finds the token through `github.token()`, never by reading `GH_TOKEN` directly.
+  `GH_TOKEN` from tool subprocesses, so at start `rig/hermes/03-gh-config` writes it as `gh`'s login
+  into the tmpfs `/run/gh` (`GH_CONFIG_DIR`); plugin code finds the token through `github.token()`,
+  never by reading `GH_TOKEN` directly.
 - The Hermes image stays pinned by digest; the `hermes` service is built from `rig/hermes/Dockerfile`
   on that pin (it adds `gh`).
