@@ -40,7 +40,8 @@ MARKER = ".open-factory"    # in each profile folder: the slug of the factory th
 class ApplyRefused(Exception):
     """apply or remove declined to touch anything. `code` is E_ACTIVE_RUNS, E_PROFILE_EXISTS, E_ROOT_CONFIG,
     E_REPO_CONFLICT (a repository's folder holds something that is not a clone of it) or E_REPO_UNREACHABLE
-    (GitHub or git could not clone, fetch or describe a GitHub repository)."""
+    (GitHub or git could not clone, fetch or describe a GitHub repository). Every code but E_REPO_UNREACHABLE is
+    raised before anything is changed; E_REPO_UNREACHABLE can come after profiles were written."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -218,6 +219,30 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
             raise ApplyRefused("E_PROFILE_EXISTS", f"Hermes profile '{worker.profile}' already exists and was not "
                                                    "created by this factory; remove or rename it first.")
 
+    # Repositories: where each lives, and (before anything changes) whether a GitHub one's folder is in the way.
+    factory = tree.factory.data
+    repo_paths: dict[str, str] = {}
+    github_keys: list[str] = []
+    checkout: list[str] = []
+    entries = [(r, r.get("deferred") is True) for r in factory.get("repositories") or [] if isinstance(r, dict)]
+    for r, deferred in entries:
+        key = f"{r['owner']}/{r['name']}"
+        is_github, location = repo_setting(settings, key)
+        repo_paths[key] = location or str(paths.workspaces_root(settings) / "repos" / r["owner"] / r["name"])
+        if is_github and key not in github_keys:
+            github_keys.append(key)
+        if not deferred and key not in checkout:
+            checkout.append(key)
+    for w in resolved.workers.values():
+        for r in w.exec.required_repos:
+            key = f"{r.get('owner')}/{r.get('name')}"
+            if key in repo_paths and key not in checkout:
+                checkout.append(key)
+    if github_keys and github is None:
+        github = GitHub()
+    for key in github_keys:
+        _refuse_conflict(github, key, Path(repo_paths[key]))
+
     # The compiled copy of the tree.
     factory_dir = _factory_dir(slug)
     factory_dir.mkdir(parents=True, exist_ok=True)
@@ -269,26 +294,6 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     board.ensure_board(board_slug, resolved.name)
 
     # Repositories.
-    factory = tree.factory.data
-    repo_paths: dict[str, str] = {}
-    github_keys: list[str] = []
-    checkout: list[str] = []
-    entries = [(r, r.get("deferred") is True) for r in factory.get("repositories") or [] if isinstance(r, dict)]
-    for r, deferred in entries:
-        key = f"{r['owner']}/{r['name']}"
-        is_github, location = repo_setting(settings, key)
-        repo_paths[key] = location or str(paths.workspaces_root(settings) / "repos" / r["owner"] / r["name"])
-        if is_github and key not in github_keys:
-            github_keys.append(key)
-        if not deferred and key not in checkout:
-            checkout.append(key)
-    for w in resolved.workers.values():
-        for r in w.exec.required_repos:
-            key = f"{r.get('owner')}/{r.get('name')}"
-            if key in repo_paths and key not in checkout:
-                checkout.append(key)
-    if github_keys and github is None:
-        github = GitHub()
     github_info: dict[str, dict] = {}
     for key, location in repo_paths.items():
         if key in github_keys:
@@ -329,20 +334,30 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     return compiled
 
 
+def _is_vacant(path: Path) -> bool:
+    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+
+
+def _refuse_conflict(github, key: str, path: Path) -> None:
+    """Refuse when path holds something that is not a clone of key. Local only; deletes nothing."""
+    if _is_vacant(path):
+        return
+    origin = repos.origin_url(path)
+    if origin is None or not (same_repo(origin, key) or origin == github.clone_url(key)):
+        raise ApplyRefused("E_REPO_CONFLICT", f"{path} already holds a repository that is not a clone of "
+                                              f"{key}. Move or delete it, then apply again.")
+
+
 def _sync_github_repo(github, key: str, path: Path) -> dict:
     """Clone key into path, or fetch it when path already holds a clone of it; then ask GitHub about it."""
     try:
         url = github.clone_url(key)
-        if not path.exists() or (path.is_dir() and not any(path.iterdir())):
-            repos.clone(url, path)
-            cloned = True
-        else:
-            origin = repos.origin_url(path)
-            if origin is None or not (same_repo(origin, key) or origin == url):
-                raise ApplyRefused("E_REPO_CONFLICT", f"{path} already holds a repository that is not a clone of "
-                                                      f"{key}. Move or delete it, then apply again.")
+        if not _is_vacant(path):
             repos.fetch(path)
             cloned = False
+        else:
+            repos.clone(url, path)
+            cloned = True
         info = github.repo_info(key)
     except (repos.RepoError, GitHubError) as exc:
         raise ApplyRefused("E_REPO_UNREACHABLE", f"{key}: {redact(str(exc))}") from exc

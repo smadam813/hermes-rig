@@ -512,6 +512,38 @@ class GitHubApply(TmpDirMixin, unittest.TestCase):
                                             "acme/app. Move or delete it, then apply again.")
         self.assertEqual(repos.rev(path, "HEAD"), before)
 
+    def test_conflict_on_reapply_changes_nothing(self):
+        import compile as c
+        import shutil
+        import repos
+        root = _tree(self)
+        compiled, board, store, settings = self.apply(root)
+        path = Path(compiled.repos["acme/app"])
+        shutil.rmtree(path)
+        repos.ensure_repo(path)
+        fdir = paths.factories_dir() / "demo"
+        before = (fdir / "compiled.json").read_text()
+        tree_before = sorted(p.name for p in (fdir / "tree").iterdir())
+        calls = len(board.calls)
+        (root / "workers" / "extra").mkdir()
+        (root / "workers" / "extra" / "worker.md").write_text("---\nworkerRole: custom\n---\nx\n")
+        with self.assertRaises(c.ApplyRefused) as cm:
+            c.apply(root, settings=settings, board=board, store=store, github=self.gh, environ=TOKEN_ENV)
+        self.assertEqual(cm.exception.code, "E_REPO_CONFLICT")
+        self.assertEqual((fdir / "compiled.json").read_text(), before)
+        self.assertEqual(sorted(p.name for p in (fdir / "tree").iterdir()), tree_before)
+        self.assertFalse((paths.hermes_root() / "profiles" / "of-demo-extra").exists())
+        self.assertEqual(len(board.calls), calls)
+
+    def test_conflict_on_first_apply_creates_no_profile(self):
+        base = self.tmp / "ws"
+        import repos
+        repos.ensure_repo(base / "repos" / "acme" / "app")
+        with self.assertRaises(compiler.ApplyRefused):
+            self.apply(settings={**GITHUB_SETTINGS, "workspaces_root": str(base)})
+        self.assertFalse((paths.hermes_root() / "profiles" / "of-demo-foreman").exists())
+        self.assertFalse((paths.factories_dir() / "demo").exists())
+
     def test_apply_recognises_a_clone_whose_origin_is_spelled_differently(self):
         import subprocess
         import repos
