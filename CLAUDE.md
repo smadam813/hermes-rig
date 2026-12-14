@@ -26,6 +26,7 @@ docker compose --profile tests run --rm tests -k test_store         # tests whos
 
 docker compose exec -u hermes hermes hermes factory validate /factories/examples-0.1/blueprint-linear
 sh rig/e2e/01-linear.sh                           # one end-to-end script (stack up, oMLX serving)
+sh .claude/skills/generate-factory/prove.sh owner/name /abs/path/commands.txt   # prove setup:/check: lines in the container
 ```
 
 - The `tests` service's entrypoint is already `unittest discover`, so anything after `tests` is a
@@ -67,6 +68,15 @@ sh rig/e2e/01-linear.sh                           # one end-to-end script (stack
   `factories/translate-v1alpha1.py`, and the unit tests' conformance fixtures. Never edit either by
   hand; re-run the script. `factories/local/`: this rig's own small demo factories, used by the e2e
   scripts.
+- `factories/templates/base/`: the base of every generated factory (foreman, implementer, reviewer,
+  a repo-guide skeleton). Keep it in step with the plugin; it is proven on the local model by
+  `rig/e2e/09-base-template.sh` and validated by `tests/test_template.py`.
+- `factories/generated/`: factories written by `/generate-factory`, one folder per repository. The
+  skill never commits them; they are the person's to commit or not.
+- `rig/hermes/toolchains/`: per-repository install scripts (`<owner>-<name>.sh`), run by the
+  Dockerfile at build into `/opt/toolchains/<owner>-<name>/`. Rules in its `README.md`.
+- `.claude/skills/generate-factory/`: the `/generate-factory` skill (`SKILL.md`) and `prove.sh`,
+  which runs a repository's setup and check commands in a throwaway worktree in the container.
 - `docs/superpowers/specs/` and `plans/`: designs and implementation plans.
   `docs/rig-findings.md`: how Hermes v1.0.3 was actually seen to behave in this rig, and e2e results.
   Check it before assuming how Hermes behaves, and add to it when a check or e2e run teaches

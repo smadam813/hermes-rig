@@ -249,6 +249,60 @@ says so. It exits 1 if any pull request is still failed or pending afterwards.
 **Upgrading from 0.4.0.** Rebuild the image and restart (`docker compose up -d --build`) so the
 long-running processes load 0.5.0; an existing run store is upgraded in place.
 
+## Generate a factory for your repository
+
+In Claude Code, in this repository, `/generate-factory <owner/name>` writes a factory for one of
+your GitHub repositories, proves its checks in the container and applies it.
+
+**What it needs.** The stack running from this checkout, and a `GH_TOKEN` in `.env` that covers the
+repository (steps 1 and 2 of "Real repositories"). It checks both first and stops if either is
+missing. For a private repository it asks before reading anything, because the repository's
+contents are sent to Claude.
+
+**What it asks**, one topic at a time: whether its picture of the repository (tools, versions,
+setup, what CI runs) is right; which checks the factory requires and which it leaves out (checks
+that need containers cannot run here: the rig has no Docker daemon); the conventions workers
+should follow; and whether any job deserves a worker of its own (usually none: the factory's
+foreman, implementer and reviewer read a repository guide instead). Anything in the repository
+addressed to an AI assistant is reported to you, not followed.
+
+**What it writes, and where:**
+
+- `factories/generated/<name>/`: a copy of `factories/templates/base/` with the repository's guide
+  (`skills/repo-guide/SKILL.md`) filled in, any extra workers you agreed, and a `README.md` that
+  records the commit it read, the checks proven (with their times), the checks left out and why,
+  and any tool version that differs from what the repository pins;
+- `rig/hermes/toolchains/<owner>-<name>.sh`, only if the repository needs a tool the image lacks
+  (see `rig/hermes/toolchains/README.md`); it shows you the script in full;
+- one entry under `repositories:` in `rig/config/open-factory.yaml`; every other line stays.
+
+It never commits, never reads `.env` files, and never prints the token.
+
+**The rebuild question.** The new settings entry needs a restart, and a toolchain script needs a
+rebuild (`docker compose up -d --build`). It asks first, naming any run that is running, waiting
+or paused, and asks again before any further restart. If you say no it stops, with the files
+written, and tells you what remains.
+
+**It stops after apply.** It proves every check with
+`.claude/skills/generate-factory/prove.sh`, applies the factory, reports what it did, and gives you
+the command for the first run, which you start yourself:
+
+```bash
+docker compose exec -u hermes hermes hermes factory run <name> "<what you want changed>"
+```
+
+Running it again for the same repository shows what would change (including your own edits to the
+generated files) and writes nothing without your yes.
+
+**Removing a generated factory:**
+
+1. `docker compose exec -u hermes hermes hermes factory remove <name>`;
+2. delete `factories/generated/<name>/`;
+3. if it has a toolchain script, delete `rig/hermes/toolchains/<owner>-<name>.sh` and rebuild
+   (`docker compose up -d --build`);
+4. remove its entry from `repositories:` in `rig/config/open-factory.yaml` and restart
+   (`docker compose up -d`, then `docker compose restart hermes`).
+
 ## Scores
 
 A factory's scorers grade its finished work. What gets a score depends on the scorer:
