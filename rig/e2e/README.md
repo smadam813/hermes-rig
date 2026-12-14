@@ -31,3 +31,13 @@ set `TIMEOUT=<seconds>` to wait longer for each status (default 1200).
 `KEEP=1 STOP_AT_GATE=1 sh rig/e2e/02-human-gate.sh` stops with the run waiting at its gate, so you
 can answer it from the web UI (comment on the blocked task, then unblock it). Afterwards remove
 the factory with `hermes factory remove blueprint-human-gate --force`.
+
+`seed.sh` is not a test. It prepares the test repository (`$OF_E2E_REPO`) for the template's end-to-end
+script: it proposes the small Node project in `rig/e2e/seed/` (one function, one unit test, a CI workflow
+with a `postgres` service, and a `.open-factory-seed` marker file) as a pull request. Without `GH_TOKEN`
+and `OF_E2E_REPO` it prints `RESULT: SKIPPED`. If `.open-factory-seed` is already on the default branch it
+prints `RESULT: already seeded` and does nothing. Otherwise it clones the repository to a temporary folder,
+commits the seed on a branch `open-factory-seed`, pushes only that branch (never the default branch, never
+forced), opens the pull request and prints its address and `RESULT: opened`; you merge it. The temporary
+clone is deleted on every exit and the token is never printed. Run `sh rig/e2e/seed.sh` once, merge the
+pull request, and run it again to see `RESULT: already seeded`.
