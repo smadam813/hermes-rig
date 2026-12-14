@@ -41,6 +41,11 @@ made both reversals deliberately on 2026-12-13.
   piece, which generates a per-repository image layer.
 - The skill, the wizard and the editor.
 
+Carried forward to the skill's design (owner, 2026-12-13): this piece needs no Docker inside
+the container. When a repository's own build or tests start containers, the skill may end up
+recommending Docker in Docker for that repository. Whether and how the rig offers that is
+decided there, not here.
+
 ### Anti-goals
 
 - The plugin pushing to any branch other than `factory/<run>`.
