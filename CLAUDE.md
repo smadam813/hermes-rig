@@ -138,9 +138,10 @@ SQLite store (`store.py`, `/opt/data/open-factory/runs.db`) is the truth about w
 - Inference is local only. The root config sets `fallback_providers: []` and pins every auxiliary
   task to the local model; never add a cloud provider or fallback. Models named in factories are
   mapped to the local one by `model_map` in `rig/config/open-factory.yaml`.
-- Secrets go in `.env` (gitignored) and nowhere else. The container holds no credentials except `GH_TOKEN`, for
-  repositories marked `github: true`, and has open internet access, so no private code or other
-  secrets go into the rig. Hermes strips `GH_TOKEN` from tool subprocesses, so at start
+- Secrets go in `.env` (gitignored) and nowhere else. The container has open internet access and holds
+  one credential, `GH_TOKEN`, for repositories marked `github: true`. Those may be private (the owner
+  decided so on 2026-12-14): a worker could send out anything in a clone, so keep the token fine-grained
+  to the listed repositories. No other private code or secrets go into the rig. Hermes strips `GH_TOKEN` from tool subprocesses, so at start
   `rig/hermes/03-gh-config` writes it as `gh`'s login into the tmpfs `/run/gh` (`GH_CONFIG_DIR`);
   plugin code finds the token through `github.token()`, never by reading `GH_TOKEN` directly.
 - The Hermes image stays pinned by digest; the `hermes` service is built from `rig/hermes/Dockerfile`
