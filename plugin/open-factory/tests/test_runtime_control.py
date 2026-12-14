@@ -413,3 +413,19 @@ class Control(TmpDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescribePullRequests(TmpDirMixin, unittest.TestCase):
+    def test_describe_lists_pull_requests(self):
+        _, fake, store, settings = apply_tree(self, make_tree(self.tmp))
+        rt = Runtime(store, fake, settings)
+        run_id = rt.start_run("demo", "go")
+        self.assertEqual(rt.describe(run_id)[0]["pull_requests"], [])
+        with store.tx() as c:
+            for row in (("o/b", "failed", None, "push refused", 0), ("o/a", "opened", "https://x/1", None, 1)):
+                c.execute("INSERT INTO publishes (run_id, repo, state, url, error, dirty) VALUES (?, ?, ?, ?, ?, ?)",
+                          (run_id, *row))
+        expected = [{"repo": "o/a", "state": "opened", "url": "https://x/1", "error": "", "dirty": True},
+                    {"repo": "o/b", "state": "failed", "url": "", "error": "push refused", "dirty": False}]
+        self.assertEqual(rt.describe(run_id)[0]["pull_requests"], expected)
+        self.assertEqual(rt.describe()[0]["pull_requests"], expected)

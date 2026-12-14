@@ -37,7 +37,7 @@ except ImportError:
     from validate import factory_label, validate_path
 
 NAME = "open-factory"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 GROUPS = (("error", "Refused"), ("warning", "Not enforced"), ("info", "Honoured"))
 
@@ -102,6 +102,11 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                                     "2: unknown run.")
     sr.add_argument("run", help="Run id")
     sr.add_argument("--json", action="store_true", help="Print the scores and the summary as JSON")
+    pub = sub.add_parser("publish", help="Push a finished run's branches and open (or retry) its pull requests",
+                         description="Retry the pull requests of a done run, failed ones included, and show them. "
+                                     "Exit 0: nothing failed; 1: a pull request still failed, or the run is not "
+                                     "done; 2: unknown run.")
+    pub.add_argument("run", help="Run id")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
@@ -334,6 +339,7 @@ def _run_text(d: dict) -> str:
     if d.get("skipped_firings"):
         lines.append(f"Skipped firings: {d['skipped_firings']} (last {d['last_skipped_at']})")
     lines.append(f"Status: {status}")
+    lines.extend(_pull_request_lines(d))
     if d["stage"]:
         lines.append(f"Stage: {d['stage']}")
     if d["waiting_on"]:
@@ -346,6 +352,46 @@ def _run_text(d: dict) -> str:
             if g["answer"] is not None:
                 lines.append(f"   Answer: {g['answer']}")
     return "\n".join(lines)
+
+
+def _pull_request_lines(d: dict) -> list[str]:
+    lines = []
+    for pr in d.get("pull_requests", []):
+        if pr["state"] == "opened":
+            lines.append(f"Pull request: {pr['url']}"
+                         + (" (uncommitted changes were left in the worktree)" if pr["dirty"] else ""))
+        elif pr["state"] == "failed":
+            lines.append(f"Pull request: failed: {pr['error']}. Retry with: hermes factory publish {d['run']}")
+        elif pr["state"] == "skipped":
+            lines.append(f"No changes in {pr['repo']}")
+        elif pr["state"] == "pending":
+            lines.append(f"Pull request: pending for {pr['repo']}")
+    return lines
+
+
+def _publish(args: argparse.Namespace) -> int:
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    runtime = Runtime(Store(), BOARD_FACTORY(), settings, github=GITHUB_FACTORY())
+    try:
+        d = runtime.describe(args.run)[0]
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not d["pull_requests"]:
+        print(f"Run {args.run} has no GitHub repositories.")
+        return 0
+    if d["status"] != "done":
+        print(f"Run {args.run} is {d['status']}; it is published when it finishes.")
+        return 1
+    runtime.publish(args.run, retry_failed=True)
+    d = runtime.describe(args.run)[0]
+    for line in _pull_request_lines(d):
+        print(line)
+    return 1 if any(pr["state"] == "failed" for pr in d["pull_requests"]) else 0
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -501,6 +547,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _status(args)
     if command in ("resume", "cancel"):
         return _control(args, command)
+    if command == "publish":
+        return _publish(args)
     if command == "remove":
         return _remove(args)
     if command == "scores":

@@ -877,7 +877,10 @@ class Runtime:
                "skipped_firings": skipped["n"],
                "last_skipped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(skipped["last"]))
                if skipped["n"] else "",
-               "visits": []}
+               "visits": [],
+               "pull_requests": [{"repo": r["repo"], "state": r["state"], "url": r["url"] or "",
+                                  "error": r["error"] or "", "dirty": bool(r["dirty"])}
+                                 for r in rows(c, "SELECT * FROM publishes WHERE run_id=? ORDER BY repo", run["id"])]}
         if visits:
             for v in rows(c, "SELECT * FROM visits WHERE run_id=? ORDER BY id", run["id"]):
                 gates = [{"name": g["name"], "state": g["state"], "question": g["question"], "answer": g["answer"]}
