@@ -51,7 +51,7 @@ made both reversals deliberately on 2026-12-13.
 
 ## 3. Constraints
 
-- No contact with `khadgar-*`. Nothing installed on the Mac. Secrets only in `.env`.
+- Nothing outside this rig is touched. Nothing installed on the Mac. Secrets only in `.env`.
 - Plugin Python imports only the standard library, jsonschema, referencing and ruamel.yaml.
   No Hermes private modules, and no reading of Hermes's own database or files.
 - `board.py` is the only module that runs `hermes`. `repos.py` is the only module that runs
