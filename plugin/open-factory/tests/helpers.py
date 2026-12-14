@@ -265,6 +265,53 @@ SCORED_BLUEPRINT = """
 """
 
 
+class FakeGitHub:
+    """In-memory stand-in for github.GitHub: same methods, no subprocess."""
+
+    def __init__(self):
+        self.remotes: dict[str, str] = {}                 # key -> local path clone_url returns
+        self.info: dict[str, "RepoInfo"] = {}             # key -> RepoInfo
+        self.kind = "fine-grained"
+        self.prs: dict[tuple[str, str], str] = {}         # (key, branch) -> URL
+        self.calls: list[tuple] = []
+        self.fail: dict[str, str] = {}                    # method name -> message: that method raises GitHubError
+        self.exists_on_create = False                     # create_pr stores a URL, then refuses: "already exists"
+        self._next = 1
+
+    def _enter(self, method: str, *args) -> None:
+        from github import GitHubError
+        self.calls.append((method, *args))
+        if method in self.fail:
+            raise GitHubError(self.fail[method])
+
+    def token_kind(self):
+        self._enter("token_kind")
+        return self.kind
+
+    def clone_url(self, key):
+        self._enter("clone_url", key)
+        return self.remotes[key]
+
+    def repo_info(self, key):
+        from github import RepoInfo
+        self._enter("repo_info", key)
+        return self.info.get(key) or RepoInfo("main", "unknown")
+
+    def find_pr(self, key, branch):
+        self._enter("find_pr", key, branch)
+        return self.prs.get((key, branch))
+
+    def create_pr(self, key, *, branch, base, title, body):
+        from github import GitHubError
+        self._enter("create_pr", key, branch, base, title, body)
+        url = f"https://github.com/{key}/pull/{self._next}"
+        self._next += 1
+        self.prs[(key, branch)] = url
+        if self.exists_on_create:
+            raise GitHubError("a pull request already exists")
+        return url
+
+
 def scorer(name, target, rate=None, extra=""):
     sampling = f"samplingRate: {rate}\n" if rate is not None else ""
     return (f"---\nname: {name}\n{target}\nlabels:\n  - {{value: good, score: 1, description: fine}}\n"
