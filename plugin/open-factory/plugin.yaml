@@ -1,9 +1,0 @@
-name: open-factory
-version: 0.5.1
-description: "Runs software factories written to the Open Factory Spec v0.1 on Hermes."
-provides_tools:
-  - factory_ping
-  - factory_status
-  - factory_advance
-  - factory_gate
-  - factory_spawn
