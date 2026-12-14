@@ -131,8 +131,9 @@ run_list() {
     if [ "$failed" = 1 ] && [ "$skip_rest" = 1 ]; then echo "SKIP  $cmd"; continue; fi
     t0=$(date +%s)
     # The command is one argument of docker compose exec, never part of another shell string. It runs in the
-    # background so a signal reaches the trap at once instead of after the command.
-    docker compose exec -T -u hermes -w "$wt" -e "PROVE_MARK=$mark" hermes timeout -k 5 "$limit" sh -c "$cmd" </dev/null >"$tmp/out" 2>&1 &
+    # background so a signal reaches the trap at once instead of after the command. It runs without GH_TOKEN and
+    # GITHUB_TOKEN, as in a worker's terminal (Hermes strips them), so a check that needs the token fails here too.
+    docker compose exec -T -u hermes -w "$wt" -e "PROVE_MARK=$mark" hermes env -u GH_TOKEN -u GITHUB_TOKEN timeout -k 5 "$limit" sh -c "$cmd" </dev/null >"$tmp/out" 2>&1 &
     pid=$!
     wait "$pid"; rc=$?
     pid=
