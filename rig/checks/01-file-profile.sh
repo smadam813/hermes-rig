@@ -16,6 +16,6 @@ st=$(wait_status "$B" "$id" done blocked failed); echo "status: $st"
 h hermes kanban --board "$B" show "$id" 2>&1 | tail -15
 say "cleanup"
 drop_board "$B"
-[ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
+[ "${KEEP:-}" = 1 ] || drop_profile "$P"
 if [ "$listed" -eq 0 ] && [ "$st" = done ]; then echo "RESULT: yes"
 elif [ "$listed" -eq 0 ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

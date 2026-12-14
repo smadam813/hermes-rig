@@ -5,8 +5,6 @@
 . "$(dirname "$0")/lib.sh"
 P=of-check-a; B=of-check
 PY=/opt/hermes/.venv/bin/python
-# a deletion record left by an earlier `profile delete` makes Hermes treat the folder as half-deleted and not spawn the profile
-h rm -f "/opt/data/profiles/.deleted/$P"
 make_profile "$P"
 h hermes kanban boards create "$B" >/dev/null 2>&1 || true
 id=$(h hermes kanban --board "$B" create "transcript probe" --assignee "$P" --json --body 'Run the terminal command `echo transcript-probe`, then complete this task with the summary done' | h $PY -c 'import json,sys; print(json.load(sys.stdin)["id"])')
@@ -34,5 +32,5 @@ sys.exit(0 if any(m["role"]=="tool" and "transcript-probe" in (m.get("content") 
   head -c 300 "$err"
 fi
 rm -f "$out" "$err"
-[ "${KEEP:-}" = 1 ] || { h hermes kanban --board "$B" archive "$id" >/dev/null 2>&1; h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; h rm -f "/opt/data/profiles/.deleted/$P"; }
+[ "${KEEP:-}" = 1 ] || { drop_board "$B"; drop_profile "$P"; }
 echo "RESULT: $res"

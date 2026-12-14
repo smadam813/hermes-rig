@@ -47,7 +47,7 @@ h cat /opt/data/open-factory/hook-trace.jsonl
 n=$(h sh -c 'grep -c . /opt/data/open-factory/hook-trace.jsonl' 2>/dev/null)
 drop_board "$B"
 h rm -f /opt/data/open-factory/hook-trace.jsonl
-[ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
+[ "${KEEP:-}" = 1 ] || drop_profile "$P"
 git checkout -- "$INIT"; docker compose restart hermes >/dev/null 2>&1
 for k in claimed completed blocked; do :; done
 if [ "${n:-0}" -ge 3 ]; then echo "RESULT: yes"; elif [ "${n:-0}" -gt 0 ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

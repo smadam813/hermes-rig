@@ -25,6 +25,6 @@ sessions=$(echo "$show" | sed -n "s/.*owner_admitted.*'session_id': '\([^']*\)'.
 summary=$(echo "$show" | sed -n "s/.*completed {.*'summary': '\([^']*\)'.*/\1/p" | tail -1)
 echo "distinct sessions: $sessions; final summary: $summary"
 drop_board "$B"
-[ "${KEEP:-}" = 1 ] || { h hermes profile delete -y "$P" >/dev/null 2>&1 || h rm -rf "/opt/data/profiles/$P"; }
+[ "${KEEP:-}" = 1 ] || drop_profile "$P"
 case "$summary" in *[Tt]eal*) seen=1 ;; *) seen=0 ;; esac
 if [ "$seen" = 1 ] && [ "$sessions" -ge 2 ]; then echo "RESULT: yes"; elif [ "$seen" = 1 ]; then echo "RESULT: partial"; else echo "RESULT: no"; fi

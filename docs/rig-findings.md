@@ -113,6 +113,9 @@ owner).
 Observed in the image: `apps/desktop/src/plugins/kanban/plugin.tsx` declares `defaultEnabled:
 false`. Webapp plugin on/off choices are stored only in the browser's `localStorage`
 (`apps/desktop/src/contrib/plugins-store.ts`), and no server-side config key exists.
+So the choice belongs to the browser, not the rig: after `docker compose down -v` (2026-12-14), the
+owner's browser still had Kanban enabled. A new browser, or cleared site data for
+`localhost:9121`, starts with it off.
 
 Owner's answer, verbatim, after signing in at `http://localhost:9121`, enabling Kanban under
 Capabilities > Plugins and switching to board `of-check`: "Yes, card visible".
@@ -211,6 +214,12 @@ told to run `echo transcript-probe` and finish with the summary `done`; it reach
   its tasks (`skipped_nonspawnable`). Checks 1 to 9 did not hit this only because each ran with a
   clean slate. `10-task-transcript.sh` removes the record before making the profile and after
   deleting it.
+  On 2026-12-14 this was seen breaking check 8. Every run after the first reported `partial
+  (3/4)`, because the left-over `.deleted/of-check-d` record made `hermes -p of-check-d plugins
+  list` fail with "Deletion of profile 'of-check-d' did not finish" (so `grep -c` counted 0),
+  even with the plugin link in place. `make_profile` in `rig/checks/lib.sh` now removes the record
+  first, and the new `drop_profile` deletes a check's profile and its record together. Every check
+  uses them, and check 8 then gave `RESULT: yes` on two runs in a row.
 
 ## 11. How do `hermes cron` commands behave for script-only jobs?
 
