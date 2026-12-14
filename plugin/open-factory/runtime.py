@@ -184,7 +184,7 @@ class Runtime:
         workdir.mkdir(parents=True, exist_ok=True)
         branch = f"factory/{run_id}"
         for co in checkouts:
-            repos.add_worktree(co.path, co.worktree, branch, start=f"origin/{co.base}" if co.base else None)
+            repos.add_worktree(co.path, co.worktree, branch, start=co.base_sha if co.base else None)
         now = self.now()
         overrides = json.dumps({"worker": model_worker, "model": model}) if model is not None else None
         with self.store.tx() as c:

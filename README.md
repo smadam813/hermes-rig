@@ -191,6 +191,9 @@ current default branch, and a finished run ends in a pull request that the plugi
        github: true
    ```
 
+   An optional `path:` key beside `github: true` chooses where the clone lives (default:
+   `/workspaces/repos/<owner>/<name>`).
+
    The factory must name the same repository in its `repositories`. Anything not listed stays a
    scratch repository.
 4. **Rebuild and restart:** `docker compose up -d --build` (the image carries the `gh` tool).
@@ -231,7 +234,8 @@ pull request (an expired token, say) leaves the run `done` and its worktree in p
 `hermes factory publish <run>` pushes and opens the pull request again for a finished run, for
 instance after replacing an expired token (put the new one in `.env` and run `docker compose up -d`).
 It finds an existing pull request rather than opening a second one. A run that is not finished is
-told to wait; a run with no GitHub repository says so.
+told to wait, a cancelled run is told it is not published (exit 1), and a run with no GitHub repository
+says so. It exits 1 if any pull request is still failed or pending afterwards.
 
 **Upgrading from 0.4.0.** Rebuild the image and restart (`docker compose up -d --build`) so the
 long-running processes load 0.5.0; an existing run store is upgraded in place.

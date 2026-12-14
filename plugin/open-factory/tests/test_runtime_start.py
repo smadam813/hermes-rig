@@ -276,6 +276,22 @@ class GitHubStart(TmpDirMixin, unittest.TestCase):
         self.assertIsNotNone(row["created_at"])
         self.assertEqual(self.gh.calls, gh_calls)   # starting a run needs no gh
 
+    def test_worktree_starts_at_the_recorded_base_even_if_origin_moves_meanwhile(self):
+        self.apply()
+        first = git("-C", self.remotes["acme/app"], "rev-parse", "main")
+        real = repos.add_worktree
+
+        def add_after_another_fetch(repo, dest, branch, start=None):
+            self.push_commit()   # another run's fetch advances origin/main just before the worktree is made
+            repos.fetch(repo)
+            return real(repo, dest, branch, start=start)
+
+        with mock.patch.object(repos, "add_worktree", add_after_another_fetch):
+            run_id = self.rt.start_run("demo", "build it")
+        [row] = self.publishes(run_id)
+        self.assertEqual(row["base_sha"], first)
+        self.assertEqual(git("-C", self.workdir(run_id) / "app", "rev-parse", "HEAD"), first)
+
     def test_run_follows_a_renamed_default_branch(self):
         self.apply()
         remote = self.remotes["acme/app"]

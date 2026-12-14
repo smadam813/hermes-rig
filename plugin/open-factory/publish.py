@@ -8,12 +8,10 @@ from pathlib import Path
 
 try:
     from . import repos
-    from .board import BoardError
     from .github import GitHubError, redact
     from .store import event, one
 except ImportError:
     import repos
-    from board import BoardError
     from github import GitHubError, redact
     from store import event, one
 
@@ -131,7 +129,7 @@ def publish_run(store, board, github, run_id: str, *, now: Callable[[], float],
         if result.pop("changed") and result["state"] == "opened" and task:   # store first, board second
             try:
                 board.comment(run["board"], task, f"Pull request: {result['url']}")
-            except BoardError:
+            except Exception:   # a comment is a courtesy: log it and go on to the next row
                 _log(f"publish {run_id}: pull request comment")
         out.append(result)
     return out

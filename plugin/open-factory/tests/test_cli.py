@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import cli
@@ -682,6 +683,24 @@ class PublishCommand(TmpDirMixin, unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("Pull request: failed: ", out)
         self.assertIn(f"Retry with: hermes factory publish {self.run_id}", out)
+
+    def test_publish_command_on_cancelled_run_says_it_is_not_published(self):
+        self.started()
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='cancelled' WHERE id=?", (self.run_id,))
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(out.strip(), f"Run {self.run_id} was cancelled; it is not published.")
+        self.assertEqual([c for c in self.gh.calls if c[0] == "create_pr"], [])
+
+    def test_publish_command_exits_1_when_a_row_is_still_pending(self):
+        self.started()
+        self.finish()
+        self.set_rows(("acme/app", "pending", None, None, 0))
+        with mock.patch("runtime.Runtime.publish", return_value=[]):   # the retry swallowed its error
+            code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("Pull request: pending for acme/app", out)
 
     def test_publish_command_unknown_run_exits_2(self):
         self.started()

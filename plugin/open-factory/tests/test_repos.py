@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+from unittest import mock
 
 from helpers import TmpDirMixin
 from pathlib import Path
@@ -59,6 +60,15 @@ class RemoteRepos(TmpDirMixin, unittest.TestCase):
         dest = self.tmp / "clone"
         clone(str(self.remote), dest)
         return dest
+
+    def test_clone_allows_longer_than_git_s_usual_limit_and_hides_url_credentials(self):
+        with mock.patch("repos.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=128, stdout="", stderr="fatal: https://u:secret@github.com/o/n failed")
+            with self.assertRaises(RepoError) as cm:
+                clone("https://github.com/o/n.git", self.tmp / "c")
+        self.assertEqual(run.call_args.kwargs["timeout"], 900)
+        self.assertNotIn("secret", str(cm.exception))
+        self.assertIn("://***@github.com", str(cm.exception))
 
     def test_clone_then_origin_url_and_default_branch(self):
         dest = self.clone()

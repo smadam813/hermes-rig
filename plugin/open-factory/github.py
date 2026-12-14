@@ -35,7 +35,9 @@ def same_repo(url: str, key: str) -> bool:
 
 def _subprocess_runner(argv: list[str], stdin: "str | None") -> tuple[int, str, str]:
     try:
-        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        env = {**os.environ, "GH_PROMPT_DISABLED": "1"}   # gh fails rather than wait for a prompt
+        p = subprocess.run(argv, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=TIMEOUT_SECONDS, env=env)
     except FileNotFoundError as exc:
         return 127, "", str(exc)
     except subprocess.TimeoutExpired:
@@ -62,7 +64,7 @@ class GitHub:
         try:
             return json.loads(out)
         except ValueError as exc:
-            raise GitHubError(self._redact(f"`{' '.join(argv[:5])}` printed no JSON: {out[-300:]}")) from exc
+            raise GitHubError(self._redact(f"`{' '.join(argv[:5])}` printed no JSON: {self._redact(out)[-300:]}")) from exc
 
     def token_kind(self) -> str:
         token = self._environ.get("GH_TOKEN") or ""

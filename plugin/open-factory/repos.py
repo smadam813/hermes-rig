@@ -1,24 +1,31 @@
 """The only module that runs git: scratch repositories, clones of real ones (clone, fetch, push) and per-run worktrees."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
 IDENTITY = ["-c", "user.name=open-factory", "-c", "user.email=open-factory@localhost"]
+CLONE_TIMEOUT = 900   # seconds: a first clone of a medium repository outlasts git's usual 120
 
 
 class RepoError(Exception):
     pass
 
 
-def _git(*args: str, network: bool = False) -> str:
+def _strip_credentials(text: str) -> str:
+    """Replace the user:password of any URL in text with ***, so a credential never reaches a message."""
+    return re.sub(r"://[^/@\s]+@", "://***@", text)
+
+
+def _git(*args: str, network: bool = False, timeout: int = 120) -> str:
     """Run git. A network call never waits for a prompt: with GIT_TERMINAL_PROMPT=0 it fails instead."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"} if network else None
     try:
-        p = subprocess.run(["git", *args], capture_output=True, text=True, timeout=120, env=env)
+        p = subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout, env=env)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         raise RepoError(f"git {args[0] if args else ''} could not run: {exc}") from exc
     if p.returncode != 0:
-        raise RepoError(f"git {' '.join(args[:4])} failed: {p.stderr.strip()[-300:]}")
+        raise RepoError(f"git {' '.join(args[:4])} failed: {_strip_credentials(p.stderr.strip())[-300:]}")
     return p.stdout
 
 
@@ -47,7 +54,7 @@ def origin_url(path: Path) -> str | None:
 def clone(url: str, path: Path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _git("clone", url, str(path), network=True)
+    _git("clone", url, str(path), network=True, timeout=CLONE_TIMEOUT)
 
 
 def fetch(path: Path) -> None:

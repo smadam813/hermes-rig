@@ -384,6 +384,9 @@ def _publish(args: argparse.Namespace) -> int:
     if not d["pull_requests"]:
         print(f"Run {args.run} has no GitHub repositories.")
         return 0
+    if d["status"] == "cancelled":
+        print(f"Run {args.run} was cancelled; it is not published.")
+        return 1
     if d["status"] != "done":
         print(f"Run {args.run} is {d['status']}; it is published when it finishes.")
         return 1
@@ -391,7 +394,7 @@ def _publish(args: argparse.Namespace) -> int:
     d = runtime.describe(args.run)[0]
     for line in _pull_request_lines(d):
         print(line)
-    return 1 if any(pr["state"] == "failed" for pr in d["pull_requests"]) else 0
+    return 1 if any(pr["state"] in ("failed", "pending") for pr in d["pull_requests"]) else 0
 
 
 def _status(args: argparse.Namespace) -> int:

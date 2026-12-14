@@ -12,7 +12,7 @@ if [ -z "$tok" ] || [ -z "$repo" ]; then
   echo "RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)"; exit 0
 fi
 # redact: replace every occurrence of the token with ***
-redact() { awk -v t="$tok" 'BEGIN { n = length(t) } { s = $0; out = ""; while (n > 0 && (i = index(s, t)) > 0) { out = out substr(s, 1, i - 1) "***"; s = substr(s, i + n) } print out s }'; }
+redact() { TOK=$tok awk 'BEGIN { t = ENVIRON["TOK"]; n = length(t) } { s = $0; out = ""; while (n > 0 && (i = index(s, t)) > 0) { out = out substr(s, 1, i - 1) "***"; s = substr(s, i + n) } print out s }'; }
 make_profile "$P"
 h hermes kanban boards create "$B" >/dev/null 2>&1 || true
 h sh -euc "rm -rf $D && mkdir -p $D"

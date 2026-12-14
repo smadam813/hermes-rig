@@ -489,7 +489,7 @@ checkout. The script is `sh rig/e2e/08-github.sh`, with the demo factory `factor
 `RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)` and exited 0. The pass path (clone, run,
 push, pull request, `publish`, cleanup) has not been run, so the spec's requirement 6.10.7 is still
 not met, and `gh` has never been run against GitHub: nothing is observed yet about how it differs
-from the assumptions of check 12 and the plugin's `github.py`. (The demo factory does validate:
+from the assumptions of check 11 and the plugin's `github.py`. (The demo factory does validate:
 `hermes factory validate /factories/local/github-demo` printed `OK`, with the placeholder
 repository listed as a scratch repository under "Not enforced".)
 
@@ -506,9 +506,12 @@ watch for:
   the dispatch tick) by that long; the run is already `done` and does not wait, but check that the
   gateway stays responsive.
 - A clone whose `origin` is an ssh URL (`git@github.com:owner/name.git`) is recognised as the
-  same repository, but then fetches over SSH, and the rig has no SSH key, so the run would be
-  refused with `fetch_failed`. Apply clones over https, so this only arises for a clone made by hand.
-- Whether Hermes passes `GH_TOKEN` through to a worker's terminal (check 12, still open), and
+  same repository, but then fetches over SSH, and the rig has no SSH key, so apply is refused with
+  `E_REPO_UNREACHABLE` (apply fetches first). Apply clones over https, so this only arises for a
+  clone made by hand.
+- Two runs started at the same moment fetch into one clone; two simultaneous `git fetch` runs can
+  fail on a ref lock, and the run that loses is refused with `fetch_failed` (start it again).
+- Whether Hermes passes `GH_TOKEN` through to a worker's terminal (check 11, still open), and
   that the token appears nowhere in `plugin.log`, `runs.db`, `compiled.json` or the clone's
   `.git/config`.
 - That the script's cleanup leaves no open pull request or `factory/` branch in the test
