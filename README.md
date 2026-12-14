@@ -249,8 +249,9 @@ says so. It exits 1 if any pull request is still failed or pending afterwards.
 **Upgrading from 0.4.0.** Rebuild the image and restart (`docker compose up -d --build`) so the
 long-running processes load 0.5.0; an existing run store is upgraded in place.
 
-**Upgrading from 0.5.0.** `docker compose restart hermes` so the long-running processes load 0.5.1
-(the run store does not change).
+**Upgrading from 0.5.0.** Rebuild the image and restart (`docker compose up -d --build`): the image
+gains the toolchains step (`/opt/toolchains`, which `rig/verify.sh` checks), and the long-running
+processes load 0.5.1. The run store does not change.
 
 ## Generate a factory for your repository
 

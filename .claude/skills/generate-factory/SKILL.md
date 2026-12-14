@@ -97,14 +97,25 @@ stop. Use the spelling the person gave everywhere (factory, settings key, clone 
 |---|---|---|
 | `<slug>` | `<owner>-<name>` lower-cased; every character outside `a-z0-9._-` replaced by `-` | `acme-my.repo` |
 | `<name-slug>` | `<name>` lower-cased; every run of characters outside `a-z0-9` replaced by one `-`; no `-` at either end (the plugin's own factory slug) | `my-repo` |
-| `<folder-name>`, the factory folder `factories/generated/<folder-name>/` | `<name-slug>`; but `<slug>` when `factories/generated/<name-slug>/` exists and its `README.md` records a different owner | `factories/generated/my-repo/` |
+| `<folder-name>`, the factory folder `factories/generated/<folder-name>/` | `<name-slug>`; but `<slug>` when `factories/generated/<name-slug>/` exists and its `README.md` records another repository; cut to the length limit below | `factories/generated/my-repo/` |
 | factory `name` in `factory.yaml` | equals `<folder-name>` | `my-repo` |
 | toolchain script | `rig/hermes/toolchains/<slug>.sh` | `rig/hermes/toolchains/acme-my.repo.sh` |
 | toolchain folder | `/opt/toolchains/<slug>/` (tools in its `bin/`) | `/opt/toolchains/acme-my.repo/` |
 | clone | `/workspaces/repos/<owner>/<name>` | `/workspaces/repos/Acme/My.Repo` |
 
-If `factories/generated/<folder-name>/` already exists for the same owner, this is a second run: follow section 12 for
-everything you write.
+"Another repository" compares the record's `Repository:` line with `<owner/name>` exactly, so
+`acme/my.repo` and `acme/my-repo` are two repositories even though both slug to `my-repo`. When
+`factories/generated/<slug>/` also exists and records another repository (`a-b/c` and `a/b-c` both give
+`a-b-c`), stop and ask the person for a folder name.
+
+**Length limit.** Every worker becomes the Hermes profile `of-<folder-name>-<worker>`, which may not
+pass 64 characters (validate refuses it with `E_PROFILE_NAME`). So `<folder-name>` may be at most
+60 characters minus the longest worker name: 49 with the base template's `implementer`, fewer when
+an extra worker's name is longer. Cut a longer one at that length, drop any `-` or `.` it then ends
+with, and tell the person the shortened name; the other names in the table keep the full spelling.
+
+If `factories/generated/<folder-name>/` already exists and records this same `<owner/name>`, this is a second run: follow
+section 12 for everything you write.
 
 ## 4. Get the code
 
@@ -308,7 +319,10 @@ The image has Node and npm (Node 26 today), make, gcc, git, `gh`, and a sealed P
 
 Script rules (`rig/hermes/toolchains/<slug>.sh`, run as root at image build, in name order):
 
-- POSIX `sh`, starting with `set -eu`; safe to run in a fresh image layer.
+- POSIX `sh`, starting with `set -eu`, then a comment naming the repository exactly:
+  `# Toolchain for <owner/name>`. Two repositories can share a `<slug>` (`a-b/c` and `a/b-c`): when
+  `rig/hermes/toolchains/<slug>.sh` exists and names another repository, stop and ask the person.
+- Safe to run in a fresh image layer.
 - Versions pinned to what the repository declares. Every download checked against the checksum
   or signature upstream publishes.
 - Installs only under `/opt/toolchains/<slug>/`, tools in its `bin/`.
@@ -354,7 +368,14 @@ Check with `git diff rig/config/open-factory.yaml`: only added lines.
    docker compose exec -T -u hermes hermes cat /opt/data/open-factory/settings.yaml | cmp - rig/config/open-factory.yaml
    ```
 
-   - A toolchain script was added or changed: a **rebuild** is needed.
+   - The factory has a toolchain script and the image does not have it as it is now: a
+     **rebuild** is needed. The image keeps a copy of every script it ran, so compare them;
+     any output (a difference, or no such file in the image) means rebuild:
+
+     ```bash
+     docker compose exec -T -u hermes hermes cat /opt/toolchains/<slug>.sh | cmp - rig/hermes/toolchains/<slug>.sh
+     ```
+
    - Otherwise, `cmp` reports a difference (a new settings entry): a **restart** is needed.
    - Otherwise (a second run where the entry was already there and no script changed): neither;
      go straight to step 3.
@@ -437,7 +458,7 @@ Check with `git diff rig/config/open-factory.yaml`: only added lines.
 
 ## 12. Running again
 
-When `factories/generated/<folder-name>/` already exists for the same owner:
+When `factories/generated/<folder-name>/` already exists and records this same `<owner/name>`:
 
 1. Read its `README.md` record (commit, checks, workers, toolchain script).
 2. Fetch and re-read the repository at its current commit (sections 4 to 6), telling the person
@@ -448,11 +469,15 @@ When `factories/generated/<folder-name>/` already exists for the same owner:
    the toolchain script and the settings entry. The comparison ignores bookkeeping: in the scratch
    record, copy the recorded `Date` line and the recorded seconds of every check whose command is
    unchanged, so a later day or a slower proving is not a difference.
-4. No differences: say "nothing would change" and stop. Differences: show them, and only then put
+4. No differences: say "nothing would change" in the files, write nothing, and carry on with
+   section 11 (validate, restart or rebuild only when its step 2 finds the container behind, prove,
+   apply). A run that stopped early (a no to the restart or rebuild, a failed proving) leaves the
+   files in place, so matching files do not mean the factory is applied. Differences: show them, and only then put
    today's date and the new seconds in the record you would write (section 7 step 4). The person's own
    edits show up as differences from what you would write; point them out as theirs, never
    replace them silently. Write nothing until the person says yes, and then only what they agreed.
-5. Changed commands are proven again (section 11 step 3) before apply.
+5. Every check is proven again (section 11 step 3) before apply, changed or not: the repository
+   has moved on since the recorded commit.
 
 ## 13. Worked example: this rig's own open-factory plugin
 

@@ -2,7 +2,9 @@
 
 Some repositories need tools the Hermes image does not carry (a compiler, a language runtime, a
 test runner). This folder holds one install script per repository. At image build, the Dockerfile
-runs every `*.sh` here as root, in name order, then makes `/opt/toolchains` world-readable.
+runs every `*.sh` here as root, in name order, keeps a copy of each as
+`/opt/toolchains/<owner>-<name>.sh` (so `/generate-factory` can tell whether the image already has
+a script as it is now), then makes `/opt/toolchains` world-readable.
 
 ## Naming
 
@@ -11,7 +13,8 @@ One script per repository, named `<owner>-<name>.sh`: lower case, with every cha
 
 ## Rules for a script
 
-- POSIX `sh`, starting with `set -eu`.
+- POSIX `sh`, starting with `set -eu`, then the comment `# Toolchain for <owner/name>`, naming
+  the repository exactly (two repositories can share a file name: `a-b/c` and `a/b-c`).
 - Pin versions. Check a checksum or signature for every download when upstream publishes one.
 - Install only under `/opt/toolchains/<owner>-<name>/` (tools in its `bin/`). A factory's commands
   put that `bin/` on `PATH` themselves, per command.
