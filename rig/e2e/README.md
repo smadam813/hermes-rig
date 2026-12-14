@@ -43,4 +43,9 @@ forced), opens the pull request and prints its address and `RESULT: opened`; you
 clone is deleted on every exit and the token is never printed. Run `sh rig/e2e/seed.sh` once, merge the
 pull request, and run it again to see `RESULT: already seeded`.
 
+`08` and `09` refuse to start when the settings already have a `repositories:` key, which they do once you
+have a generated factory: they never write over your entries. Move the `repositories:` block in
+`rig/config/open-factory.yaml` aside, restart (`docker compose up -d`, then `docker compose restart hermes`), run
+the script, then put the block back and restart the same way (or run them on a rig without generated factories).
+
 `lib-github.sh` holds the helpers `08` and `09` share (`redact`, `github_env`, `settings_mark_github`, `settings_restore`). It is sourced after `lib.sh`, not run.

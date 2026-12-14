@@ -180,7 +180,7 @@ A repository can be a real GitHub repository instead of a scratch one. Runs then
 current default branch, and a finished run ends in a pull request that the plugin opens.
 
 1. **Make a token.** On GitHub, create a fine-grained personal access token (Settings,
-   Developer settings) for **one repository only**, with the permissions Contents and Pull
+   Developer settings) for **only the repositories you onboard**, with the permissions Contents and Pull
    requests set to read and write, and nothing else. Use a test repository first.
 2. **Put it in `.env`** (gitignored, next to `compose.yaml`): `GH_TOKEN=<the token>`. At every
    start the container also writes it as `gh`'s login into `/run/gh`, a memory-only folder only
@@ -248,6 +248,9 @@ says so. It exits 1 if any pull request is still failed or pending afterwards.
 
 **Upgrading from 0.4.0.** Rebuild the image and restart (`docker compose up -d --build`) so the
 long-running processes load 0.5.0; an existing run store is upgraded in place.
+
+**Upgrading from 0.5.0.** `docker compose restart hermes` so the long-running processes load 0.5.1
+(the run store does not change).
 
 ## Generate a factory for your repository
 

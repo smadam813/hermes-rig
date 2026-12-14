@@ -27,7 +27,7 @@ github_env() {
 settings_mark_github() {
   say "mark $repo as github: true in the container's settings (saved to $SAVED)"
   if h grep -q '^repositories:' "$S"; then
-    fail "the settings already have a repositories key; remove it from rig/config/open-factory.yaml and restart"; final
+    fail "the settings already have a repositories key (a generated factory's, say); move the repositories: block in rig/config/open-factory.yaml aside, restart (docker compose up -d, then docker compose restart hermes), run this script, then put the block back and restart the same way (or run it on a rig without generated factories)"; final
   fi
   if h test -e "$CLONE"; then echo "$CLONE is already there: it is fetched, and kept afterwards"; else ours=1; fi
   armed=1
