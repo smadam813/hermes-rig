@@ -76,14 +76,25 @@ def _summary(c, run_id: str) -> str | None:
     return json.loads(done["detail"]).get("summary") if done is not None else None
 
 
-def _final_outputs(c, run_id: str) -> str | None:
-    """What the run's last finished stage recorded, looking only at the run's own (first) scope so that a
-    stage inside a nested scope is not taken for the end of the run."""
-    first = one(c, "SELECT scope FROM visits WHERE run_id=? ORDER BY id LIMIT 1", run_id)
-    if first is None:
-        return None
-    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope IS ? "
-                  "AND TRIM(COALESCE(outputs, '')) != '' ORDER BY id DESC LIMIT 1", run_id, first["scope"])
+def _final_outputs(c, run) -> str | None:
+    """What the last finished stage of the run's own bottom scope recorded (`run`: its runs row, or any mapping
+    with "id" and "entry_stage").
+
+    The bottom scope is the scope whose end ends the run: the root scope ("") for a run started at the
+    blueprint's start, and for a run started at a stage (rule 10) that stage's own scope, read from the entry
+    stage's visit (stage names are unique in a blueprint, and every visit of a stage carries its scope). It is
+    not the scope of the run's first visit: a nested-scope stage's visit is written when its scope finishes,
+    after the visits inside it, so a run that enters a nested scope first has a nested visit first. Stages
+    inside nested scopes are never taken for the end of the run."""
+    scope = ""
+    if run["entry_stage"]:
+        entry = one(c, "SELECT scope FROM visits WHERE run_id=? AND stage=? ORDER BY id LIMIT 1",
+                    run["id"], run["entry_stage"])
+        if entry is None:
+            return None
+        scope = entry["scope"]
+    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope=? "
+                  "AND TRIM(COALESCE(outputs, '')) != '' ORDER BY id DESC LIMIT 1", run["id"], scope)
     return last["outputs"] if last is not None else None
 
 
@@ -156,7 +167,7 @@ def publish_run(store, board, github, run_id: str, *, now: Callable[[], float],
         if not todo:
             return []
         summary, task = _summary(c, run_id), _final_task(c, run_id)
-        outputs = _final_outputs(c, run_id)
+        outputs = _final_outputs(c, run)
     out = []
     for row in todo:
         result = _write(store, run, row, _attempt(github, run, row, summary, outputs), now())

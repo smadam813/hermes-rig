@@ -435,6 +435,77 @@ class Publish(TmpDirMixin, unittest.TestCase):
         self.assertEqual(create[5], pr_body(request="Fix the login page\nwith details", run_id=self.run_id,
                                             factory="demo", summary="Fixed the page.", dirty=False))
 
+    NESTED = ("blueprint:\n  worker: foreman\n  start: {to: build}\n  stages:\n"
+              "    build:\n      worker: helper\n      start: {to: inner}\n      stages:\n"
+              "        inner: {worker: helper, prompt: do inner, outputs: x, to: inner2}\n"
+              "        inner2: {worker: helper, prompt: do inner2, outputs: x, to: end}\n"
+              "      to: handoff\n"
+              "    handoff: {worker: foreman, prompt: do h, outputs: x, to: end}\n")
+
+    def start_nested(self, entry_stage=None):
+        """The NESTED blueprint over one GitHub clone, started at its start or at `entry_stage` (rule 10)."""
+        self.gh = FakeGitHub()
+        self.remotes = {"acme/app": make_remote(self, "acme-app")}
+        self.gh.remotes["acme/app"] = str(self.remotes["acme/app"])
+        files = {"factory.yaml": MINIMAL_FACTORY + self.NESTED,
+                 "workers/helper/worker.md": "---\ndescription: helps\n---\nYou help.\n"}
+        _, self.fake, self.store, settings = apply_tree(
+            self, make_tree(self.tmp, files), {"repositories": {"acme/app": {"github": True}}}, github=self.gh,
+            environ=TOKEN_ENV)
+        self.rt = Runtime(self.store, self.fake, settings, github=self.gh)
+        self.run_id = self.rt.start_run("demo", "Fix it", entry_stage)
+        self.branch = f"factory/{self.run_id}"
+        self.commit()
+
+    def newest_task(self):
+        with self.store.read() as c:
+            return one(c, "SELECT task_id FROM assignments WHERE run_id=? ORDER BY id DESC LIMIT 1",
+                       self.run_id)["task_id"]
+
+    def done(self, task, summary):
+        self.fake.finish(task, summary)
+        self.rt.task_completed(task, summary)
+
+    def body(self):
+        [create] = self.gh_calls("create_pr")
+        return create[5]
+
+    def test_run_entering_a_nested_scope_first_ends_on_the_root_scope(self):
+        # The nested scope's visits are written before the root scope's first one (a nested-scope stage's
+        # visit is written when it finishes), so the run's first visit is not in its own scope.
+        self.start_nested()
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "helped")
+        task = self.newest_task()
+        self.rt.advance(task, "of-demo-foreman", to="end", outputs="HANDOFF-OUT")
+        self.done(task, "Done.")
+        self.assertEqual(self.run_status(), "done")
+        body = self.body()
+        self.assertIn("## Final stage\n\nHANDOFF-OUT", body)
+        self.assertNotIn("INNER", body)
+
+    def test_run_started_at_a_nested_scope_stage_ends_on_the_root_scope(self):
+        self.start_nested("build")
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "helped")
+        task = self.newest_task()
+        self.rt.advance(task, "of-demo-foreman", to="end", outputs="HANDOFF-OUT")
+        self.done(task, "Done.")
+        self.assertIn("## Final stage\n\nHANDOFF-OUT", self.body())
+
+    def test_run_started_inside_a_nested_scope_ends_there(self):
+        # Rule 10: a run started at `inner` ends at the end of inner's scope, so that scope is its own.
+        self.start_nested("inner")
+        self.rt.advance("t1", "of-demo-helper", to="inner2", outputs="INNER-OUT")
+        self.rt.advance("t1", "of-demo-helper", to="end", outputs="INNER2-OUT")
+        self.done("t1", "Done.")
+        self.assertEqual(self.run_status(), "done")
+        body = self.body()
+        self.assertIn("## Final stage\n\nINNER2-OUT", body)
+        self.assertNotIn("HANDOFF", body)
+
     def test_final_outputs_ignore_nested_scope(self):
         self.start()
 
@@ -444,13 +515,19 @@ class Publish(TmpDirMixin, unittest.TestCase):
                     c.execute("INSERT INTO visits (run_id, scope, stage, state, outputs) VALUES (?,?,?,?,?)",
                               (run_id, scope, stage, "done", out))
 
-        put("r-root", [("", "plan", "ROOT-1"), ("", "build", "ROOT-2"), ("build", "inner", "NESTED")])
+        # the order the runtime writes: a nested scope's visits, then the nested-scope stage's own visit
+        put("r-root", [("", "plan", "ROOT-1"), ("build", "inner", "NESTED"), ("", "build", "ROOT-2")])
+        put("r-first", [("build", "inner", "NESTED"), ("", "build", "ROOT-1"), ("", "ship", "ROOT-2"),
+                        ("build", "inner", "NESTED-AGAIN")])
         put("r-nested", [("build", "inner", "N-1"), ("build", "inner2", "N-2")])
         with self.store.read() as c:
-            self.assertEqual(publish._final_outputs(c, "r-root"), "ROOT-2")
-            self.assertEqual(publish._final_outputs(c, "r-nested"), "N-2")
-            self.assertIsNone(publish._final_outputs(c, "r-none"))
-
+            self.assertEqual(publish._final_outputs(c, {"id": "r-root", "entry_stage": None}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-first", "entry_stage": None}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-first", "entry_stage": "build"}), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, {"id": "r-nested", "entry_stage": "inner"}), "N-2")
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-nested", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": None}))
+            self.assertIsNone(publish._final_outputs(c, {"id": "r-none", "entry_stage": "inner"}))
 
 if __name__ == "__main__":
     unittest.main()
