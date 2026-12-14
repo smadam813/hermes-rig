@@ -92,5 +92,8 @@ fi
 # The GitHub CLI is in the image (it needs no token)
 inside gh --version >/dev/null 2>&1 && pass gh-present || fail gh-present "gh --version failed"
 
+# Per-repository toolchains folder exists in the image (scripts in rig/hermes/toolchains/ fill it)
+inside test -d /opt/toolchains && pass toolchains-dir || fail toolchains-dir "/opt/toolchains is missing"
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "all checks passed"

@@ -24,6 +24,13 @@ RUN apt-get update \
 RUN git config --system credential.https://github.com.helper "" \
  && git config --system --add credential.https://github.com.helper "!gh auth git-credential"
 
+# Per-repository toolchains (docs: rig/hermes/toolchains/README.md). Every *.sh in the folder runs
+# here as root, in name order; each installs only under /opt/toolchains/<owner>-<name>/.
+COPY toolchains/ /tmp/toolchains/
+RUN set -eu; mkdir -p /opt/toolchains; \
+    for f in /tmp/toolchains/*.sh; do [ -e "$f" ] || continue; echo "toolchain: ${f##*/}"; sh "$f"; done; \
+    chmod -R a+rX /opt/toolchains; rm -rf /tmp/toolchains
+
 # At every start, write GH_TOKEN as gh's login into GH_CONFIG_DIR (a tmpfs), because Hermes strips
 # GH_TOKEN from worker terminals (docs/rig-findings.md, finding 12).
 COPY --chmod=755 03-gh-config /etc/cont-init.d/03-gh-config
