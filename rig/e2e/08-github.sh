@@ -11,7 +11,9 @@ repo=$(h sh -c 'printf %s "${OF_E2E_REPO:-}"')
 if [ -z "$tok" ] || [ -z "$repo" ]; then
   echo "RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)"; exit 0
 fi
-case "$repo" in */*) ;; *) echo "OF_E2E_REPO must be owner/name"; echo "RESULT: fail"; exit 1 ;; esac
+if ! printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || case "$repo" in *..*) true ;; *) false ;; esac; then
+  echo "OF_E2E_REPO must be owner/name (letters, digits, . _ -; no ..)"; echo "RESULT: fail"; exit 1
+fi
 F=github-demo
 T=/workspaces/e2e-github-demo           # the factory copy
 S=/opt/data/open-factory/settings.yaml
@@ -32,8 +34,16 @@ cleanup() {
   fi
   h hermes factory remove "$F" --force >/dev/null 2>&1
   forget_board "$F"
-  h sh -c "[ -f $SAVED ] && cp $SAVED $S && rm -f $SAVED; rm -rf $T $CLONE /workspaces/runs/$run" 2>/dev/null
-  left=$(h sh -c "ls -d $T $CLONE $SAVED 2>/dev/null")
+  # no pull request address: the branch may still have been pushed (publish failed, or the hook ran late)
+  if [ -n "$run" ] && [ -z "$url" ]; then
+    h gh api -X DELETE "repos/$repo/git/refs/heads/factory/$run" 2>&1 | redact >/dev/null || true
+  fi
+  h sh -c "[ -f '$SAVED' ] && cp '$SAVED' '$S' && rm -f '$SAVED'; rm -rf '$T' '$CLONE' ${run:+\"/workspaces/runs/$run\"}" 2>/dev/null
+  left=$(h sh -c "ls -d '$T' '$CLONE' '$SAVED' 2>/dev/null")
+  if [ -n "$run" ] && h gh api "repos/$repo/git/refs/heads/factory/$run" >/dev/null 2>&1; then
+    left="$left
+remote branch factory/$run on $repo"
+  fi
   if [ -n "$left" ]; then echo "left behind:"; echo "$left"; fi
   if [ -n "$url" ]; then
     echo "pull request now: $(h gh pr view "$url" --json state --jq .state 2>&1 | redact)"
