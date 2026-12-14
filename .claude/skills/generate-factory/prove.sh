@@ -38,6 +38,7 @@ case "$slug" in "" | . | ..) echo "unusable repository name: $repo" >&2; exit 2 
 clone=/workspaces/repos/$repo
 wt=/workspaces/prove/$slug
 
+mark=prove-$$-$(date +%s)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/prove.XXXXXX") || exit 2
 made=
 pid=
@@ -45,15 +46,17 @@ cleanup() {
   trap '' INT TERM
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; fi
   if [ -n "$made" ]; then
-    # kill whatever still runs inside the worktree (a command that was cut off), then remove it
-    h sh -c 'for p in /proc/[0-9]*; do
-        c=$(readlink "$p/cwd" 2>/dev/null)
-        case "$c" in "$2" | "$2"/*) kill -KILL "${p#/proc/}" 2>/dev/null ;; esac
+    # kill everything the commands started: each one runs with PROVE_MARK=$mark in its environment, which its
+    # descendants inherit wherever they cd to (matched exactly, so nothing else in the container is touched)
+    h sh -c 'for round in 1 2 3; do
+        for p in /proc/[0-9]*; do
+          tr "\\0" "\\n" <"$p/environ" 2>/dev/null | grep -qxF "PROVE_MARK=$3" && kill -KILL "${p#/proc/}" 2>/dev/null
+        done
       done
       git -C "$1" worktree remove --force "$2" >/dev/null 2>&1
       rm -rf "$2"
       git -C "$1" worktree prune >/dev/null 2>&1
-      :' sh "$clone" "$wt" </dev/null >/dev/null 2>&1
+      :' sh "$clone" "$wt" "$mark" </dev/null >/dev/null 2>&1
   fi
   rm -rf "$tmp"
 }
@@ -94,8 +97,14 @@ tok=$(h sh -c 'printf %s "${GH_TOKEN:-}"' </dev/null 2>/dev/null)
 redact() { TOK=$tok awk 'BEGIN { t = ENVIRON["TOK"]; n = length(t) } { s = $0; out = ""; while (n > 0 && (i = index(s, t)) > 0) { out = out substr(s, 1, i - 1) "***"; s = substr(s, i + n) } print out s }'; }
 
 # Default branch of origin, then a detached worktree of it. A leftover worktree from a killed run is replaced.
-branch=$(h sh -c 'git -C "$1" fetch --quiet origin >/dev/null 2>&1
-  b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
+# Fetch like the plugin does (same lock, --prune, then re-read origin's HEAD); a failed fetch stops the run
+# rather than proving a stale commit.
+if ! out=$(h sh -c 'flock "$1/.git/open-factory-fetch.lock" sh -c '"'"'git -C "$1" fetch --prune origin && git -C "$1" remote set-head origin --auto'"'"' sh "$1"' sh "$clone" </dev/null 2>&1); then
+  printf '%s\n' "$out" | redact >&2
+  echo "could not fetch origin for $repo" >&2
+  exit 2
+fi
+branch=$(h sh -c 'b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
   if [ -z "$b" ]; then
     b=$(git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n "s|^ref: refs/heads/\\(.*\\)[[:space:]]HEAD\$|origin/\\1|p")
   fi
@@ -121,7 +130,7 @@ run_list() {
     t0=$(date +%s)
     # The command is one argument of docker compose exec, never part of another shell string. It runs in the
     # background so a signal reaches the trap at once instead of after the command.
-    docker compose exec -T -u hermes -w "$wt" hermes timeout -k 5 "$limit" sh -c "$cmd" </dev/null >"$tmp/out" 2>&1 &
+    docker compose exec -T -u hermes -w "$wt" -e "PROVE_MARK=$mark" hermes timeout -k 5 "$limit" sh -c "$cmd" </dev/null >"$tmp/out" 2>&1 &
     pid=$!
     wait "$pid"; rc=$?
     pid=
