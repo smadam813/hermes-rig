@@ -652,7 +652,7 @@ class PublishCommand(TmpDirMixin, unittest.TestCase):
         self.started()
         self.set_rows(("o/a", "opened", "https://github.com/o/a/pull/1", None, 0),
                       ("o/b", "opened", "https://github.com/o/b/pull/2", None, 1),
-                      ("o/c", "failed", None, "push refused", 0), ("o/d", "skipped", None, None, 0),
+                      ("o/c", "failed", None, "push refused:\n  ! [rejected]\n\thint: fetch first", 0), ("o/d", "skipped", None, None, 0),
                       ("o/e", "pending", None, None, 0), ("o/f", "open", None, None, 0))
         code, out, err = self.cli(["status", self.run_id])
         self.assertEqual(code, 0, err)
@@ -660,7 +660,8 @@ class PublishCommand(TmpDirMixin, unittest.TestCase):
         self.assertEqual(out.splitlines()[status + 1:status + 6], [
             "Pull request: https://github.com/o/a/pull/1",
             "Pull request: https://github.com/o/b/pull/2 (uncommitted changes were left in the worktree)",
-            f"Pull request: failed: push refused. Retry with: hermes factory publish {self.run_id}",
+            f"Pull request: failed: push refused: ! [rejected] hint: fetch first. Retry with: hermes factory "
+            f"publish {self.run_id}",
             "No changes in o/d",
             "Pull request: pending for o/e"])
         self.assertNotIn("o/f", out)

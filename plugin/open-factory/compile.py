@@ -39,9 +39,10 @@ MARKER = ".open-factory"    # in each profile folder: the slug of the factory th
 
 class ApplyRefused(Exception):
     """apply or remove declined to touch anything. `code` is E_ACTIVE_RUNS, E_PROFILE_EXISTS, E_ROOT_CONFIG,
-    E_REPO_CONFLICT (a repository's folder holds something that is not a clone of it) or E_REPO_UNREACHABLE
-    (GitHub or git could not clone, fetch or describe a GitHub repository). Every code but E_REPO_UNREACHABLE is
-    raised before anything is changed; E_REPO_UNREACHABLE can come after profiles were written."""
+    E_REPO_CONFLICT (a repository's folder holds something that is not a clone of it), E_REPO_UNREACHABLE
+    (GitHub or git could not clone, fetch or describe a GitHub repository) or E_REPO_EMPTY (a GitHub repository
+    has no commits on its default branch). Every code is raised before the factory, its profiles or its board
+    are changed; the last two may leave a new clone behind, which the next apply fetches."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -242,6 +243,8 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
         github = GitHub()
     for key in github_keys:
         _refuse_conflict(github, key, Path(repo_paths[key]))
+    # Clone or fetch each GitHub repository now: a GitHub or network failure must leave the factory as it was.
+    github_info = {key: _sync_github_repo(github, key, Path(repo_paths[key])) for key in github_keys}
 
     # The compiled copy of the tree.
     factory_dir = _factory_dir(slug)
@@ -293,12 +296,9 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     board_slug = f"of-{slug}"
     board.ensure_board(board_slug, resolved.name)
 
-    # Repositories.
-    github_info: dict[str, dict] = {}
+    # Scratch repositories (the GitHub ones were cloned or fetched above).
     for key, location in repo_paths.items():
-        if key in github_keys:
-            github_info[key] = _sync_github_repo(github, key, Path(location))
-        else:
+        if key not in github_keys:
             repos.ensure_repo(Path(location))
 
     jobs, _ = automations.plan(tree, slug)
@@ -349,19 +349,32 @@ def _refuse_conflict(github, key: str, path: Path) -> None:
 
 
 def _sync_github_repo(github, key: str, path: Path) -> dict:
-    """Clone key into path, or fetch it when path already holds a clone of it; then ask GitHub about it."""
+    """Ask GitHub about key, then clone it into path, or fetch it when path already holds a clone of it.
+    A repository with no commits clones but has nothing to start a run from: refused as E_REPO_EMPTY."""
+    info = None
     try:
         url = github.clone_url(key)
-        if not _is_vacant(path):
-            repos.fetch(path)
-            cloned = False
-        else:
-            repos.clone(url, path)
-            cloned = True
         info = github.repo_info(key)
+        cloned = _is_vacant(path)
+        if cloned:
+            repos.clone(url, path)
+        else:
+            repos.fetch(path)   # fails on an empty repository: origin has no HEAD to set
     except (repos.RepoError, GitHubError) as exc:
-        raise ApplyRefused("E_REPO_UNREACHABLE", f"{key}: {redact(str(exc))}") from exc
+        # A clone that still holds no branch from origin after the failure is a clone of an empty repository.
+        if info is None or repos.origin_url(path) is None or _has_origin_branches(path):
+            raise ApplyRefused("E_REPO_UNREACHABLE", f"{key}: {redact(str(exc))}") from exc
+    if not _has_origin_branches(path):
+        raise ApplyRefused("E_REPO_EMPTY", f"{key} has no commits on its default branch {info.default_branch}. "
+                                           "Push a first commit, then apply again.")
     return {"default_branch": info.default_branch, "protection": info.protection, "cloned": cloned}
+
+
+def _has_origin_branches(path: Path) -> bool:
+    try:
+        return repos.has_origin_branches(path)
+    except repos.RepoError:
+        return True   # cannot tell: report the original failure, not an empty repository
 
 
 def _set_schedules(compiled: Compiled, jobs: list[automations.Job]) -> None:

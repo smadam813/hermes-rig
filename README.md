@@ -208,8 +208,11 @@ warning when the default branch is not protected (anything holding the token cou
 when that could not be checked, and when `GH_TOKEN` is not a fine-grained token. Apply is refused
 with `E_REPO_CONFLICT`, before anything is changed, if the repository's folder already holds
 something else (a scratch repository from an earlier apply, or a clone of another repository;
-nothing is deleted: move or remove the folder yourself), and with `E_REPO_UNREACHABLE` when
-GitHub or git cannot clone, fetch or describe the repository. A clone whose `origin` is written
+nothing is deleted: move or remove the folder yourself), with `E_REPO_UNREACHABLE` when
+GitHub or git cannot clone, fetch or describe the repository, and with `E_REPO_EMPTY` when the
+repository has no commits yet (push a first commit, then apply again). These two are checked
+before the factory, its profiles or its board change, so a failed re-apply leaves the factory
+as it was. A clone whose `origin` is written
 differently (`https://github.com/Owner/Name`, no `.git`) is recognised as the same repository.
 An `origin` written as an ssh URL (`git@github.com:owner/name.git`) is recognised too, but
 fetches over SSH, and the rig has no SSH key.
@@ -223,14 +226,17 @@ never anything else) and opens a pull request into the default branch, or finds 
 already open. The title is the request's first line, cut to 72 characters. If the worker
 committed nothing, there is nothing to push and the repository is marked skipped. Changes a
 worker left uncommitted are never committed for it: the pull request is opened for what was
-committed and `status` says that uncommitted changes remain in the worktree. A failed push or
+committed and `status` says that uncommitted changes remain in the worktree. Commits the worker
+made on another branch or a detached HEAD are not pushed either: the repository is marked failed
+until they are moved onto `factory/<run>` (in the worktree, `git checkout -B factory/<run>`) and
+the run is published again. A failed push or
 pull request (an expired token, say) leaves the run `done` and its worktree in place.
 
 `hermes factory status <run>` shows one line per repository:
 
 - `Pull request: <address>`, with `(uncommitted changes were left in the worktree)` if they were;
-- `Pull request: failed: <reason>. Retry with: hermes factory publish <run>`, the reason never
-  containing the token;
+- `Pull request: failed: <reason>. Retry with: hermes factory publish <run>`, the reason on one
+  line and never containing the token;
 - `Pull request: pending for <owner>/<name>`, while the run is finishing;
 - `No changes in <owner>/<name>`, when nothing was committed.
 

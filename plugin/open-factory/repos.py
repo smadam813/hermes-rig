@@ -1,4 +1,5 @@
 """The only module that runs git: scratch repositories, clones of real ones (clone, fetch, push) and per-run worktrees."""
+import fcntl
 import os
 import re
 import subprocess
@@ -6,6 +7,7 @@ from pathlib import Path
 
 IDENTITY = ["-c", "user.name=open-factory", "-c", "user.email=open-factory@localhost"]
 CLONE_TIMEOUT = 900   # seconds: a first clone of a medium repository outlasts git's usual 120
+FETCH_LOCK = "open-factory-fetch.lock"   # in the clone's .git folder: one fetch at a time per clone
 
 
 class RepoError(Exception):
@@ -58,9 +60,25 @@ def clone(url: str, path: Path) -> None:
 
 
 def fetch(path: Path) -> None:
-    """Fetch origin with --prune, then re-read origin's HEAD so a renamed default branch is followed."""
-    _git("-C", str(path), "fetch", "--prune", "origin", network=True)
-    _git("-C", str(path), "remote", "set-head", "origin", "--auto", network=True)
+    """Fetch origin with --prune, then re-read origin's HEAD so a renamed default branch is followed.
+    Holds a lock on the clone while it does, so two runs starting at once (from different processes)
+    never race for git's ref locks; the second waits for the first."""
+    try:
+        fd = os.open(Path(path) / ".git" / FETCH_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise RepoError(f"git fetch could not run: {path} is not a clone ({exc})") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _git("-C", str(path), "fetch", "--prune", "origin", network=True)
+        _git("-C", str(path), "remote", "set-head", "origin", "--auto", network=True)
+    finally:
+        os.close(fd)   # releases the lock
+
+
+def has_origin_branches(path: Path) -> bool:
+    """Whether the clone at path holds any branch fetched from origin (no network). False for a clone of an
+    empty repository."""
+    return bool(_git("-C", str(path), "for-each-ref", "--count=1", "refs/remotes/origin/").strip())
 
 
 def default_branch(path: Path) -> str:

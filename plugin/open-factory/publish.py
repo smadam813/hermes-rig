@@ -67,6 +67,12 @@ def _attempt(github, run, row, summary: str | None) -> dict:
     try:
         worktree = Path(row["worktree"])
         dirty = worktree.exists() and repos.dirty(worktree)   # a worktree that is gone holds nothing uncommitted
+        # Commits made on a detached HEAD or another branch are not on the run's branch: never skip them.
+        stray = repos.commits_since(worktree, row["branch"], "HEAD") if worktree.exists() else 0
+        if stray:
+            return {"state": "failed", "url": None, "dirty": dirty,
+                    "error": f"{stray} commit(s) in {row['worktree']} are not on {row['branch']} (the worktree is "
+                             f"on another branch or a detached HEAD); move them onto {row['branch']}"}
         n = repos.commits_since(Path(row["path"]), row["base_sha"], row["branch"])
         if n == 0:
             if dirty:

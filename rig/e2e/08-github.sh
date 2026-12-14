@@ -3,8 +3,9 @@
 # Needs GH_TOKEN and OF_E2E_REPO (owner/name of a test repository) in .env; prints RESULT: SKIPPED without
 # them. Marks the repository `github: true` in the container's copy of the settings (restored on exit),
 # applies a copy of the demo factory naming that repository, runs it, and checks the pull request on GitHub.
-# Cleanup always runs (unless KEEP=1): the pull request is closed and its branch deleted, the factory removed,
-# the clone deleted and the settings restored. The token is never printed.
+# Cleanup runs on every exit after the settings are edited (unless KEEP=1): the pull request is closed and its
+# branch deleted, the factory removed and the settings restored. The clone is deleted only if this script made
+# it: one that was already there may belong to your own factory. The token is never printed.
 . "$(dirname "$0")/lib.sh"
 tok=$(h sh -c 'printf %s "${GH_TOKEN:-}"')
 repo=$(h sh -c 'printf %s "${OF_E2E_REPO:-}"')
@@ -22,9 +23,10 @@ CLONE=/workspaces/repos/$repo
 # redact: replace every occurrence of the token with ***. The token reaches awk through ENVIRON, not -v
 # (-v interprets backslashes and shows the value in the process list).
 redact() { TOK=$tok awk 'BEGIN { t = ENVIRON["TOK"]; n = length(t) } { s = $0; out = ""; while (n > 0 && (i = index(s, t)) > 0) { out = out substr(s, 1, i - 1) "***"; s = substr(s, i + n) } print out s }'; }
-ok=1; run=; url=
-# cleanup: always runs on exit
+ok=1; run=; url=; armed=; ours=
+# cleanup: runs on exit once the settings were edited (armed); deletes the clone only if this script made it (ours)
 cleanup() {
+  [ -n "$armed" ] || return 0
   if [ "${KEEP:-}" = 1 ]; then echo "KEEP=1: nothing cleaned up"; return; fi
   say "cleanup"
   if [ -n "$url" ]; then h gh pr close "$url" --delete-branch 2>&1 | redact || true; fi
@@ -38,8 +40,8 @@ cleanup() {
   if [ -n "$run" ] && [ -z "$url" ]; then
     h gh api -X DELETE "repos/$repo/git/refs/heads/factory/$run" 2>&1 | redact >/dev/null || true
   fi
-  h sh -c "[ -f '$SAVED' ] && cp '$SAVED' '$S' && rm -f '$SAVED'; rm -rf '$T' '$CLONE' ${run:+\"/workspaces/runs/$run\"}" 2>/dev/null
-  left=$(h sh -c "ls -d '$T' '$CLONE' '$SAVED' 2>/dev/null")
+  h sh -c "[ -f '$SAVED' ] && cp '$SAVED' '$S' && rm -f '$SAVED'; rm -rf '$T' ${ours:+\"$CLONE\"} ${run:+\"/workspaces/runs/$run\"}" 2>/dev/null
+  left=$(h sh -c "ls -d '$T' ${ours:+\"$CLONE\"} '$SAVED' 2>/dev/null")
   if [ -n "$run" ] && h gh api "repos/$repo/git/refs/heads/factory/$run" >/dev/null 2>&1; then
     left="$left
 remote branch factory/$run on $repo"
@@ -65,6 +67,8 @@ say "mark $repo as github: true in the container's settings (saved to $SAVED)"
 if h grep -q '^repositories:' "$S"; then
   fail "the settings already have a repositories key; remove it from rig/config/open-factory.yaml and restart"; final
 fi
+if h test -e "$CLONE"; then echo "$CLONE is already there: it is fetched, and kept afterwards"; else ours=1; fi
+armed=1
 h sh -euc "cp $S $SAVED && printf '\nrepositories:\n  %s:\n    github: true\n' '$repo' >> $S" || { fail "could not edit the settings"; final; }
 owner=${repo%%/*}; name=${repo#*/}
 say "copy the factory to $T for $repo"

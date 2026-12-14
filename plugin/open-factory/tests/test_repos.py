@@ -6,7 +6,7 @@ from helpers import TmpDirMixin
 from pathlib import Path
 
 from repos import (RepoError, add_worktree, clone, commits_since, default_branch, dirty, ensure_repo, fetch,
-                   origin_url, push, rev)
+                   has_origin_branches, origin_url, push, rev)
 
 
 def git(*args):
@@ -92,6 +92,34 @@ class RemoteRepos(TmpDirMixin, unittest.TestCase):
         git("-C", self.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
         fetch(dest)
         self.assertEqual(default_branch(dest), "trunk")
+
+    def test_fetch_waits_for_another_fetch_of_the_same_clone(self):
+        import fcntl
+        import os
+        import threading
+        dest = self.clone()
+        held = os.open(dest / ".git" / "open-factory-fetch.lock", os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done = threading.Event()
+        t = threading.Thread(target=lambda: (fetch(dest), done.set()))
+        t.start()
+        self.assertFalse(done.wait(0.5))
+        fcntl.flock(held, fcntl.LOCK_UN)
+        t.join(30)
+        self.assertTrue(done.is_set())
+
+    def test_has_origin_branches(self):
+        self.assertTrue(has_origin_branches(self.clone()))
+        empty = self.tmp / "empty.git"
+        git("init", "--bare", "-b", "main", empty)
+        dest = self.tmp / "empty-clone"
+        clone(str(empty), dest)
+        self.assertFalse(has_origin_branches(dest))
+
+    def test_fetch_of_a_folder_that_is_not_a_clone_raises_repo_error(self):
+        with self.assertRaises(RepoError):
+            fetch(self.tmp / "missing")
 
     def test_worktree_starts_from_given_start(self):
         dest = self.clone()

@@ -361,7 +361,8 @@ def _pull_request_lines(d: dict) -> list[str]:
             lines.append(f"Pull request: {pr['url']}"
                          + (" (uncommitted changes were left in the worktree)" if pr["dirty"] else ""))
         elif pr["state"] == "failed":
-            lines.append(f"Pull request: failed: {pr['error']}. Retry with: hermes factory publish {d['run']}")
+            reason = " ".join((pr["error"] or "").split())   # git's stderr can run to many lines
+            lines.append(f"Pull request: failed: {reason}. Retry with: hermes factory publish {d['run']}")
         elif pr["state"] == "skipped":
             lines.append(f"No changes in {pr['repo']}")
         elif pr["state"] == "pending":

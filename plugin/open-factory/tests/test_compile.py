@@ -580,6 +580,46 @@ class GitHubApply(TmpDirMixin, unittest.TestCase):
         self.assertEqual(cm.exception.code, "E_REPO_UNREACHABLE")
         self.assertTrue(str(cm.exception).startswith("acme/app: git clone"))
 
+    def test_failed_reapply_changes_nothing(self):
+        import compile as c
+        root = _tree(self)
+        compiled, board, store, settings = self.apply(root)
+        fdir = paths.factories_dir() / "demo"
+        before = (fdir / "compiled.json").read_text()
+        tree_before = sorted(p.name for p in (fdir / "tree").iterdir())
+        calls = len(board.calls)
+        (root / "workers" / "extra").mkdir()
+        (root / "workers" / "extra" / "worker.md").write_text("---\nworkerRole: custom\n---\nx\n")
+        self.gh.fail["repo_info"] = "token expired"
+        with self.assertRaises(c.ApplyRefused) as cm:
+            c.apply(root, settings=settings, board=board, store=store, github=self.gh, environ=TOKEN_ENV)
+        self.assertEqual(cm.exception.code, "E_REPO_UNREACHABLE")
+        self.assertEqual((fdir / "compiled.json").read_text(), before)
+        self.assertEqual(sorted(p.name for p in (fdir / "tree").iterdir()), tree_before)
+        self.assertFalse((paths.hermes_root() / "profiles" / "of-demo-extra").exists())
+        self.assertTrue((paths.hermes_root() / "profiles" / "of-demo-foreman").exists())
+        self.assertEqual(len(board.calls), calls)
+
+    def test_failed_first_apply_creates_no_profile(self):
+        self.gh.remotes["acme/app"] = str(self.tmp / "nowhere.git")
+        with self.assertRaises(compiler.ApplyRefused):
+            self.apply()
+        self.assertFalse((paths.hermes_root() / "profiles" / "of-demo-foreman").exists())
+        self.assertFalse((paths.factories_dir() / "demo").exists())
+
+    def test_empty_repository_is_refused_on_first_and_later_applies(self):
+        import subprocess
+        empty = self.tmp / "empty.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(empty)], capture_output=True, check=True)
+        self.gh.remotes["acme/app"] = str(empty)
+        for _ in range(2):   # the first clones the empty repository; the second fetches that clone
+            with self.assertRaises(compiler.ApplyRefused) as cm:
+                self.apply(settings={**GITHUB_SETTINGS, "workspaces_root": str(self.tmp / "ws")})
+            self.assertEqual(cm.exception.code, "E_REPO_EMPTY")
+            self.assertEqual(str(cm.exception), "acme/app has no commits on its default branch main. "
+                                                "Push a first commit, then apply again.")
+            self.assertFalse((paths.hermes_root() / "profiles" / "of-demo-foreman").exists())
+
     def test_scratch_factory_makes_no_github_calls(self):
         apply_tree(self, _tree(self), github=self.gh)
         self.assertEqual(self.gh.calls, [])

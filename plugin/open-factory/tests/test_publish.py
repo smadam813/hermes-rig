@@ -162,6 +162,24 @@ class Publish(TmpDirMixin, unittest.TestCase):
         row = self.row()
         self.assertEqual((row["state"], row["error"], row["dirty"]), ("opened", None, 0))
 
+    def test_commits_off_the_run_branch_fail_instead_of_skipping(self):
+        for how in (["checkout", "-b", "fix"], ["checkout", "--detach"]):
+            with self.subTest(how=how[-1]):
+                self.start()
+                worktree = self.worktree()
+                git("-C", worktree, *how)
+                self.commit()
+                self.finish()
+                row = self.row()
+                self.assertEqual(row["state"], "failed")
+                self.assertEqual(row["error"], f"1 commit(s) in {worktree} are not on {self.branch} (the worktree "
+                                               f"is on another branch or a detached HEAD); move them onto "
+                                               f"{self.branch}")
+                self.assertFalse(self.remote_has_branch())
+                git("-C", worktree, "checkout", "-B", self.branch)
+                [result] = self.rt.publish(self.run_id, retry_failed=True)
+                self.assertEqual(result["state"], "opened")
+
     def test_commits_plus_uncommitted_opens_and_says_so(self):
         self.start()
         self.commit()
