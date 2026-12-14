@@ -1,4 +1,5 @@
-"""The only module that runs git: scratch repositories and per-run worktrees."""
+"""The only module that runs git: scratch repositories, clones of real ones (clone, fetch, push) and per-run worktrees."""
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,9 +10,11 @@ class RepoError(Exception):
     pass
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, network: bool = False) -> str:
+    """Run git. A network call never waits for a prompt: with GIT_TERMINAL_PROMPT=0 it fails instead."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"} if network else None
     try:
-        p = subprocess.run(["git", *args], capture_output=True, text=True, timeout=120)
+        p = subprocess.run(["git", *args], capture_output=True, text=True, timeout=120, env=env)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         raise RepoError(f"git {args[0] if args else ''} could not run: {exc}") from exc
     if p.returncode != 0:
@@ -30,7 +33,54 @@ def ensure_repo(path: Path) -> bool:
     return True
 
 
-def add_worktree(repo: Path, dest: Path, branch: str) -> None:
+def origin_url(path: Path) -> str | None:
+    """Origin's URL, or None when path is not itself a repository's top folder or has no origin."""
+    path = Path(path)
+    if not (path / ".git").exists():
+        return None
+    try:
+        return _git("-C", str(path), "remote", "get-url", "origin").strip() or None
+    except RepoError:
+        return None
+
+
+def clone(url: str, path: Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git("clone", url, str(path), network=True)
+
+
+def fetch(path: Path) -> None:
+    """Fetch origin with --prune, then re-read origin's HEAD so a renamed default branch is followed."""
+    _git("-C", str(path), "fetch", "--prune", "origin", network=True)
+    _git("-C", str(path), "remote", "set-head", "origin", "--auto", network=True)
+
+
+def default_branch(path: Path) -> str:
+    """Origin's default branch as of the last fetch (no network)."""
+    ref = _git("-C", str(path), "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip()
+    return ref.removeprefix("origin/")
+
+
+def rev(path: Path, ref: str) -> str:
+    return _git("-C", str(path), "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+
+
+def commits_since(path: Path, base_sha: str, branch: str) -> int:
+    return int(_git("-C", str(path), "rev-list", "--count", f"{base_sha}..{branch}").strip())
+
+
+def dirty(worktree: Path) -> bool:
+    """True when the worktree has uncommitted or untracked changes."""
+    return bool(_git("-C", str(worktree), "status", "--porcelain").strip())
+
+
+def push(path: Path, branch: str) -> None:
+    """Push one branch to origin. Never forced: a branch that moved on the remote is refused."""
+    _git("-C", str(path), "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", network=True)
+
+
+def add_worktree(repo: Path, dest: Path, branch: str, start: str | None = None) -> None:
     repo, dest = Path(repo), Path(dest)
     if (dest / ".git").exists():
         return
@@ -40,4 +90,4 @@ def add_worktree(repo: Path, dest: Path, branch: str) -> None:
     if exists:
         _git("-C", str(repo), "worktree", "add", str(dest), branch)
     else:
-        _git("-C", str(repo), "worktree", "add", "-b", branch, str(dest))
+        _git("-C", str(repo), "worktree", "add", "-b", branch, str(dest), *([start] if start else []))

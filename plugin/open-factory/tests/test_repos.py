@@ -2,7 +2,10 @@ import subprocess
 import unittest
 
 from helpers import TmpDirMixin
-from repos import RepoError, add_worktree, ensure_repo
+from pathlib import Path
+
+from repos import (RepoError, add_worktree, clone, commits_since, default_branch, dirty, ensure_repo, fetch,
+                   origin_url, push, rev)
 
 
 def git(*args):
@@ -34,6 +37,103 @@ class Repos(TmpDirMixin, unittest.TestCase):
     def test_failure_raises_repo_error(self):
         with self.assertRaises(RepoError):
             add_worktree(self.tmp / "missing", self.tmp / "wt", "b")
+
+
+class RemoteRepos(TmpDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = self.tmp / "remote.git"
+        git("init", "--bare", "-b", "main", self.remote)
+        seed = self.tmp / "seed"
+        git("clone", self.remote, seed)
+        self.commit(seed, "a.txt", "one")
+        git("-C", seed, "push", "origin", "HEAD:main")
+        self.seed = seed
+
+    def commit(self, repo, name, text):
+        Path(repo, name).write_text(text)
+        git("-C", repo, "add", name)
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", f"add {name}")
+
+    def clone(self):
+        dest = self.tmp / "clone"
+        clone(str(self.remote), dest)
+        return dest
+
+    def test_clone_then_origin_url_and_default_branch(self):
+        dest = self.clone()
+        self.assertEqual(origin_url(dest), str(self.remote))
+        self.assertEqual(default_branch(dest), "main")
+
+    def test_origin_url_none_for_scratch_and_missing(self):
+        scratch = self.tmp / "scratch"
+        ensure_repo(scratch)
+        self.assertIsNone(origin_url(scratch))
+        self.assertIsNone(origin_url(self.tmp / "missing"))
+
+    def test_origin_url_none_for_folder_inside_another_repository(self):
+        dest = self.clone()
+        (dest / "sub").mkdir()
+        self.assertIsNone(origin_url(dest / "sub"))
+
+    def test_fetch_follows_a_renamed_default_branch(self):
+        dest = self.clone()
+        git("-C", self.remote, "branch", "-m", "main", "trunk")
+        git("-C", self.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
+        fetch(dest)
+        self.assertEqual(default_branch(dest), "trunk")
+
+    def test_worktree_starts_from_given_start(self):
+        dest = self.clone()
+        self.commit(self.seed, "b.txt", "two")
+        git("-C", self.seed, "push", "origin", "HEAD:main")
+        fetch(dest)
+        wt = self.tmp / "wt" / "r1"
+        add_worktree(dest, wt, "factory/r1", start="origin/main")
+        self.assertEqual(rev(wt, "HEAD"), rev(dest, "origin/main"))
+        self.assertNotEqual(rev(dest, "main"), rev(dest, "origin/main"))
+
+    def test_commits_since_and_dirty(self):
+        dest = self.clone()
+        base = rev(dest, "HEAD")
+        self.assertEqual(len(base), 40)
+        self.assertEqual(commits_since(dest, base, "main"), 0)
+        self.assertFalse(dirty(dest))
+        (dest / "new.txt").write_text("x")
+        self.assertTrue(dirty(dest))
+        git("-C", dest, "add", "new.txt")
+        git("-C", dest, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "x")
+        self.assertEqual(commits_since(dest, base, "main"), 1)
+        self.assertFalse(dirty(dest))
+
+    def test_push_creates_only_that_branch(self):
+        dest = self.clone()
+        git("-C", dest, "branch", "factory/r1")
+        git("-C", dest, "branch", "other")
+        before = git("-C", self.remote, "rev-parse", "main")
+        push(dest, "factory/r1")
+        refs = git("-C", self.remote, "for-each-ref", "--format=%(refname)")
+        self.assertIn("refs/heads/factory/r1", refs)
+        self.assertNotIn("refs/heads/other", refs)
+        self.assertEqual(git("-C", self.remote, "rev-parse", "main"), before)
+
+    def test_push_does_not_force(self):
+        dest = self.clone()
+        git("-C", dest, "branch", "factory/r1")
+        push(dest, "factory/r1")
+        other = self.tmp / "other"
+        git("clone", self.remote, other)
+        git("-C", other, "checkout", "--orphan", "factory/r1-new")
+        self.commit(other, "z.txt", "z")
+        git("-C", other, "push", "--force", "origin", "factory/r1-new:factory/r1")
+        self.commit(dest, "c.txt", "c")
+        git("-C", dest, "branch", "-f", "factory/r1", "HEAD")
+        with self.assertRaises(RepoError):
+            push(dest, "factory/r1")
+
+    def test_clone_failure_raises_repo_error(self):
+        with self.assertRaises(RepoError):
+            clone(str(self.tmp / "nope.git"), self.tmp / "dest")
 
 
 if __name__ == "__main__":
