@@ -3,3 +3,6 @@ model_map:
 # scorers:
 #   timeout_seconds: 600          # one judge call
 #   max_transcript_chars: 400000  # longer conversations are cut, keeping the start and the end
+# repositories:
+#   owner/name:
+#     github: true     # clone from github.com/owner/name; without this the repository is a local scratch one
