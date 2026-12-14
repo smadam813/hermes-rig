@@ -8,9 +8,9 @@ A Docker Compose rig that runs Hermes Agent v1.0.3 (image pinned by digest) seal
 with all inference on the local oMLX server (port 8000). It also runs `open-factory`, a Hermes plugin
 that validates and runs software factories written to the Open Factory Spec v0.1. The plugin is its own
 private repository, `smadam813/hermes-open-factory`, checked out here as a git submodule at
-`plugin/open-factory` (see "Changing the plugin" below); this file stays its developer guide. `README.md` is the
-user guide for every `hermes factory` command; read it before changing behaviour a user sees, and keep
-it in step with the code.
+`plugin/open-factory` (see "Changing the plugin" below); its developer guide is
+`plugin/open-factory/CLAUDE.md`. `README.md` is the user guide for every `hermes factory` command; read
+it before changing behaviour a user sees, and keep it in step with the code.
 
 ## Commands
 
@@ -101,66 +101,22 @@ in the submodule.
   Check it before assuming how Hermes behaves, and add to it when a check or e2e run teaches
   something new.
 
-## Plugin architecture
+## The plugin
 
-A factory goes through three steps, each building on the one before.
+`plugin/open-factory/CLAUDE.md` is the plugin's developer guide: its architecture, the conventions its
+code depends on, and how its tests are built. Claude Code loads it when it reads a file in that folder;
+read it before changing plugin code. What the rig needs to know:
 
-**Validate** (`validate.py` runs them in order): `loader` reads the tree from disk and never follows
-symlinks; `schema` checks each file against the vendored JSON Schemas; `invariants` applies the
-spec's cross-file rules; `blueprint` parses the stage graph; `resolve` works out inheritance (the
-effective settings of each worker, automation and scorer); `support` sorts everything into what this
-runtime honours, accepts without enforcing, or refuses. Every check returns `Finding`s, and the
-severity is the report group: `error` = Refused, `warning` = Not enforced, `info` = Honoured. These
-modules read defensively and report problems as findings; they do not raise on malformed input.
-
-**Apply** (`compile.py`): one Hermes profile per worker (`of-<factory>-<worker>`), one board
-(`of-<factory>`), a compiled copy of the factory, a clone of each repository marked `github: true`
-in settings (`github.py` asks GitHub about it) and a scratch git repository for every other one, and,
-through `automations.py`, one Hermes cron job per schedule trigger. A finished run's branch is pushed
-and its pull request opened by `publish.py`.
-
-**Run** (`runtime.py`, class `Runtime`): the Hermes Kanban board is the scheduler, and the plugin's
-SQLite store (`store.py`, `/opt/data/open-factory/runs.db`) is the truth about where a run is.
-
-- `engine.py` is the blueprint state machine and is pure: no I/O, store or board. A run's position
-  is a stack of frames, one per nested scope.
-- Workers move a run with four tools (`tools.py`: `factory_status`, `factory_advance`,
-  `factory_gate`, `factory_spawn`), thin handlers over `Runtime`. `prompts.py` holds every piece of
-  text a worker reads.
-- **Store first, board second.** A change is committed to the store, then the board is told. A crash
-  between the two is repaired by `Runtime.reconcile`, which `hooks.py` starts from the board's
-  dispatch tick. Code that touches both must keep that order and be safe to repeat.
-- Board hooks (`hooks.py`) fire in whichever process commits the board change: the root gateway, a
-  worker profile's gateway, or the plugin's own `hermes kanban` subprocess. So the store is one
-  shared file written by several processes: every write goes through `store.tx()`
-  (`BEGIN IMMEDIATE`), and no `hermes` or `git` call happens inside a transaction.
-- Hook callbacks and tool handlers never raise; failures go to `plugin.log` in the plugin home
-  (`runtime.log_exception`).
-- Scoring (`scorers.py`, `judge.py`) happens after the work, in a background pass, and never holds
-  up a run.
-
-### Conventions the code depends on
-
-- **Two import forms in every module.** Hermes imports the plugin as a package; the tests import the
-  modules flat (`tests/__init__.py` puts the plugin folder on `sys.path`). Each module therefore has
-  `try: from .x import y` / `except ImportError: from x import y`. A new import must be added to
-  both branches. `compile.py` shadows a builtin, so it is imported as `compiler`.
-- **One module per outside command.** `board.py` is the only module that runs `hermes` (kanban,
-  profile, cron), `repos.py` the only one that runs `git` and `github.py` the only one that runs `gh`.
-  Tests swap them for fakes (`FakeBoard`, `FakeGitHub` and friends in `tests/helpers.py`) and never run the real `hermes` or reach the network.
-- **Dependencies:** the standard library, `jsonschema`, `referencing` and `ruamel.yaml` only (all
-  already in the Hermes image). No `import yaml`, no Hermes private modules, no reading Hermes's own
-  database or files.
-- **Paths** come from `paths.py`, which honours `OPEN_FACTORY_HOME` and `OPEN_FACTORY_HERMES_ROOT`;
-  tests point these at temporary folders with `helpers.plugin_env`. Do not hardcode `/opt/data`.
-- **Store schema changes** are a new `(version, statements)` entry appended to `SCHEMAS` in
-  `store.py`; an existing `runs.db` is upgraded in place on open.
-- **The version** lives in `cli.py` (`VERSION`) and `plugin.yaml`, and `rig/checks/05-cron-script.sh`
-  expects it. Change all three together.
-- **References in comments:** "rule N" is an execution rule in section 8 of
-  `docs/superpowers/specs/2026-12-13-open-factory-hermes-plugin-design.md`; "finding N" is a numbered
-  section of `docs/rig-findings.md`; "SPEC §N" is the Open Factory Spec.
-- No hardcoded repository, organisation, worker or stage names in plugin code.
+- A factory is validated, then applied (one Hermes profile per worker, `of-<factory>-<worker>`, one
+  board, `of-<factory>`, a compiled copy, a clone or scratch repository for each repository, one
+  Hermes cron job per schedule trigger), then run. The Hermes Kanban board is the scheduler, and the
+  plugin's SQLite store (`/opt/data/open-factory/runs.db`) is the truth about where a run is.
+- The plugin's hooks and tools never raise; their failures go to `/opt/data/open-factory/plugin.log`.
+- The plugin's version is also expected by `rig/checks/05-cron-script.sh`. Change it there together
+  with the plugin's own copies.
+- Comments in the plugin cite documents here by number: "rule N" is an execution rule in section 8 of
+  `docs/superpowers/specs/2026-12-13-open-factory-hermes-plugin-design.md`, and "finding N" is a
+  numbered section of `docs/rig-findings.md`.
 
 ## Standing constraints
 
