@@ -209,6 +209,38 @@ repeat. Scoring is unaffected and does not wait for publishing.
   It applies a small local factory against that repository, runs it, checks that a pull
   request exists, then closes the pull request and deletes the branch it made.
 
+### 6.10 Settled after review (the author's calls)
+
+These refine the sections above and win where they differ.
+
+1. **Publishing is queued, then attempted.** The table in 6.6 gets its row per run and GitHub
+   repository when the run starts, holding the commit the branch started from. The transaction
+   that marks a run `done`, on every path that does so (including resume), sets those rows to
+   `pending`. Publishing is then attempted straight after the commit in the same process, the
+   way scores are queued today, with a time limit on each `git` and `gh` command. `reconcile`
+   retries rows still `pending`, and `hermes factory publish <run>` retries `pending` and
+   `failed` rows. States: `pending`, `opened`, `skipped`, `failed`. When the run has no final
+   summary, the pull request's body leaves that part out.
+2. **Apply clones every `github: true` repository the factory names**, deferred or not, so any
+   repository a run can check out is already there.
+3. **Branch protection has three results:** protected, not protected, and could not check.
+   The plugin looks at the branch's own protected flag and at the rules that apply to the
+   branch. "Could not check" gets its own warning, worded differently from "not protected",
+   and all three are stored in `compiled.json`.
+4. **Uncommitted work.** The plugin never commits for a worker and never deletes a worktree at
+   publish. Commits plus uncommitted changes: push and open the pull request, and say in
+   `status` and in the pull request's body that uncommitted changes were left behind.
+   Uncommitted changes and no commits: `failed`, with the reason "work was left uncommitted in
+   <path>"; after someone commits it, `publish` succeeds.
+5. **"Changed" means commits after the stored starting commit**, not a comparison with the
+   default branch at publish time.
+6. **The default branch is resolved again at each run start**, from the fetch the run already
+   makes. The name stored at apply is only what apply printed.
+7. **Workers using `gh` is a requirement.** The plan's first task is a rig check that a
+   worker's own terminal can run `gh auth status` and reach the repository with git. If it
+   cannot, that is fixed in the rig before anything else is built, and the result goes in
+   `docs/rig-findings.md`.
+
 ## 7. Left to the builder
 
 - The pinned `gh` version and the exact apt steps.
