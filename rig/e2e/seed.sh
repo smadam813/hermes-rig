@@ -55,11 +55,15 @@ h test -d "$CLONE/.git" || die "could not clone $repo"
 say "commit the seed on $BRANCH, from $default"
 h sh -euc "cd '$CLONE' && git checkout -q '$default' && git checkout -q -b '$BRANCH' && cp -a '$SRC/.' . \
   && git add -A && git -c user.name='open-factory e2e' -c user.email='open-factory-e2e@users.noreply.github.com' commit -q -m 'Add the open-factory seed project'" 2>&1 | redact
-h sh -c "cd '$CLONE' && git log -1 --format=%s" 2>&1 | grep -qx 'Add the open-factory seed project' || die "the commit was not made"
+h sh -c "cd '$CLONE' && [ \"\$(git rev-parse --abbrev-ref HEAD)\" = '$BRANCH' ] && git cat-file -e HEAD:.open-factory-seed && git log -1 --format=%s | grep -qx 'Add the open-factory seed project'" >/dev/null 2>&1 \
+  || die "the commit was not made on $BRANCH with the seed in it"
 
 say "push $BRANCH (only that branch, not forced)"
 h sh -c "cd '$CLONE' && git -c credential.helper='!gh auth git-credential' push origin '$BRANCH'" 2>&1 | redact
-h sh -c "cd '$CLONE' && git ls-remote --exit-code --heads origin '$BRANCH'" >/dev/null 2>&1 || die "the push did not reach $repo"
+# the push's status is lost in the pipe, so compare the remote branch with the local commit instead: a stale
+# $BRANCH left by an earlier run makes the push fail (never forced) and the two differ
+h sh -c "cd '$CLONE' && [ \"\$(git ls-remote origin 'refs/heads/$BRANCH' | cut -f1)\" = \"\$(git rev-parse HEAD)\" ]" >/dev/null 2>&1 \
+  || die "the push did not put this commit on $repo; if a stale branch $BRANCH is there from an earlier run, delete it on GitHub and run this again"
 
 say "open the pull request"
 url=$(h gh pr create --repo "$repo" --base "$default" --head "$BRANCH" --title "Add the open-factory seed project" \
