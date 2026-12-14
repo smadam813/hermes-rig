@@ -54,7 +54,7 @@ These hold from the first command to the last, whatever the repository or the pe
 ## 2. Preconditions
 
 Run these first. Until the person's yes (for a private repository), these are the only commands
-that touch the repository.
+that touch the repository. Their `gh` output goes through the redacting `sed` (rule 1), as written.
 
 1. The stack is up and mounts this checkout:
 
@@ -69,13 +69,14 @@ that touch the repository.
 2. `gh` is logged in:
 
    ```bash
-   docker compose exec -T -u hermes hermes gh auth status
+   docker compose exec -T -u hermes hermes gh auth status 2>&1 | sed -E 's/(github_pat_|gh[opsur]_)[A-Za-z0-9_]+/***/g'
    ```
 
 3. The token reaches the repository:
 
    ```bash
-   docker compose exec -T -u hermes hermes gh repo view <owner/name> --json isPrivate,defaultBranchRef
+   docker compose exec -T -u hermes hermes gh repo view <owner/name> --json isPrivate,defaultBranchRef 2>&1 \
+     | sed -E 's/(github_pat_|gh[opsur]_)[A-Za-z0-9_]+/***/g'
    ```
 
    If this fails, stop. Tell the person the token does not cover the repository: on GitHub they
@@ -271,6 +272,10 @@ Write on the Mac (the container sees `factories/` read-only at `/factories`).
    - Tool version mismatches: <tool> <repository's version> vs <image's version>, tolerated by the checks; or none
    ```
 
+   `Date` and the seconds are bookkeeping. On a run again (section 12), keep the recorded `Date`
+   and each check's recorded seconds unless something else in the factory changes; when it does,
+   write today's date and the seconds of this proving.
+
 All prose (descriptions, the repo guide, worker files, the record) is in your own words.
 Commands are copied verbatim, and only after the person has seen them in the conversation.
 
@@ -440,8 +445,11 @@ When `factories/generated/<folder-name>/` already exists for the same owner:
    that no longer needs leaving out.
 3. Build the factory you would write now in your scratch directory, never in `factories/generated/<folder-name>/`, then
    compare: `diff -ru factories/generated/<folder-name> <scratch>/<folder-name>`, and the same for
-   the toolchain script and the settings entry.
-4. No differences: say "nothing would change" and stop. Differences: show them. The person's own
+   the toolchain script and the settings entry. The comparison ignores bookkeeping: in the scratch
+   record, copy the recorded `Date` line and the recorded seconds of every check whose command is
+   unchanged, so a later day or a slower proving is not a difference.
+4. No differences: say "nothing would change" and stop. Differences: show them, and only then put
+   today's date and the new seconds in the record you would write (section 7 step 4). The person's own
    edits show up as differences from what you would write; point them out as theirs, never
    replace them silently. Write nothing until the person says yes, and then only what they agreed.
 5. Changed commands are proven again (section 11 step 3) before apply.
