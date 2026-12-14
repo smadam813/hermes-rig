@@ -47,7 +47,14 @@ SCHEMA_4 = """
 CREATE INDEX IF NOT EXISTS events_run_kind ON events(run_id, kind);
 """
 
-SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3), (4, SCHEMA_4)]   # (version, statements): each applied while user_version is below it
+SCHEMA_5 = """
+CREATE TABLE IF NOT EXISTS publishes (
+  id INTEGER PRIMARY KEY, run_id TEXT, repo TEXT, path TEXT, worktree TEXT, branch TEXT, base TEXT,
+  base_sha TEXT, state TEXT, url TEXT, error TEXT, dirty INTEGER DEFAULT 0, created_at REAL, updated_at REAL,
+  UNIQUE (run_id, repo));
+"""
+
+SCHEMAS = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3), (4, SCHEMA_4), (5, SCHEMA_5)]   # (version, statements): each applied while user_version is below it
 
 
 class Store:

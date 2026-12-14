@@ -45,11 +45,19 @@ def _history(history: list[dict]) -> list[str]:
     return out
 
 
+GITHUB_NOTE = ("This run works in a clone of a GitHub repository. Commit your work on the current branch. "
+               "Do not push and do not open a pull request: the factory pushes the branch and opens the pull request "
+               "when the run finishes.")
+
+
 def task_body(*, run, factory_name: str, kind: str, stage: Stage | None, options: list[Edge],
-              history: list[dict], note: str | None) -> str:
+              history: list[dict], note: str | None, github: bool = False) -> str:
+    """`github`: the run works in at least one GitHub clone, so the worker is told not to push."""
     out = [f"This task is part of Open Factory run `{run['id']}` of factory `{factory_name}`. "
            "The first thing to do is call the tool `factory_status`.", "",
            "## Request", "", run["request"], ""]
+    if github:
+        out += ["## Repository", "", GITHUB_NOTE, ""]
     if note and kind == "spawn":
         out += ["## Your task", "", note, ""]
     elif note:

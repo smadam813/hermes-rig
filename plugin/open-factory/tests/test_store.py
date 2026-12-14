@@ -7,7 +7,7 @@ from pathlib import Path
 import store as store_mod
 from store import Store, event, insert, one, rows, update
 
-TABLES = {"runs", "assignments", "visits", "gates", "events", "scores"}
+TABLES = {"runs", "assignments", "visits", "gates", "events", "scores", "publishes"}
 
 
 def _write_events(path, tag):
@@ -27,14 +27,14 @@ class StoreTests(unittest.TestCase):
         Store(self.path)
         store = Store(self.path)
         with store.tx() as c:
-            self.assertEqual(one(c, "PRAGMA user_version")[0], 4)
+            self.assertEqual(one(c, "PRAGMA user_version")[0], 5)
             names = {r["name"] for r in rows(c, "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(TABLES <= names)
 
     def test_scores_table_exists_at_the_current_version(self):
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
             c.execute("SELECT state, tried_at FROM scores").fetchall()
 
     def test_version_1_store_is_upgraded_and_keeps_its_runs(self):
@@ -49,7 +49,7 @@ class StoreTests(unittest.TestCase):
         raw.close()
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(one(c, "SELECT id FROM runs")["id"], "r1")
             c.execute("SELECT id FROM scores").fetchall()
 
@@ -67,7 +67,7 @@ class StoreTests(unittest.TestCase):
         raw.close()
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
             run = one(c, "SELECT * FROM runs")
             self.assertEqual((run["id"], run["request"], run["automation"], run["overrides"]),
                              ("r1", "do it", None, None))
@@ -87,12 +87,38 @@ class StoreTests(unittest.TestCase):
         raw.close()
         store = Store(self.path)
         with store.read() as c:
-            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
             index = one(c, "SELECT tbl_name, sql FROM sqlite_master WHERE type='index' AND name='events_run_kind'")
             self.assertEqual(index["tbl_name"], "events")
             self.assertIn("(run_id, kind)", index["sql"])
             self.assertEqual(one(c, "SELECT automation FROM runs")["automation"], "sweep")
             self.assertEqual(one(c, "SELECT COUNT(*) AS n FROM events WHERE run_id='r1' AND kind='firing_skipped'")["n"], 1)
+        Store(self.path)   # opening again applies nothing twice
+
+    def test_version_4_db_upgrades_to_5_keeping_rows(self):
+        self.path.parent.mkdir(parents=True)
+        raw = sqlite3.connect(self.path)
+        for version, statements in store_mod.SCHEMAS:
+            if version <= 4:
+                for statement in statements.split(";"):
+                    if statement.strip():
+                        raw.execute(statement)
+        raw.execute("INSERT INTO runs (id, request, automation) VALUES ('r1', 'do it', 'sweep')")
+        raw.execute("PRAGMA user_version = 4")
+        raw.commit()
+        raw.close()
+        store = Store(self.path)
+        with store.read() as c:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
+            run = one(c, "SELECT * FROM runs")
+            self.assertEqual((run["id"], run["request"], run["automation"]), ("r1", "do it", "sweep"))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM publishes").fetchone()[0], 0)
+        with store.tx() as c:
+            insert(c, "publishes", run_id="r1", repo="acme/app", state="open")
+            with self.assertRaises(sqlite3.IntegrityError):   # one row per run and repository
+                insert(c, "publishes", run_id="r1", repo="acme/app", state="open")
+        with store.read() as c:
+            self.assertEqual(one(c, "SELECT dirty FROM publishes")["dirty"], 0)
         Store(self.path)   # opening again applies nothing twice
 
     def test_one_score_row_per_scorer_and_subject(self):
