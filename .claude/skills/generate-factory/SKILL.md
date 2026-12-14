@@ -492,9 +492,9 @@ An illustration of the judgement, not a template to copy. The plugin is its own 
   which the container has; say so in the repo guide, since the tests fail outside the rig.
 - **Left out.** The end-to-end and check scripts live in this rig, not in the plugin's repository,
   and drive `docker compose` and the local model from outside the container: nothing to prove.
-- **Conventions** come from the person, not the repository: the plugin's guide is this rig's
-  `CLAUDE.md`. Two import forms in every module; the version changed in three places together
-  (one of them, `rig/checks/05-cron-script.sh`, in this rig); one module per outside command.
+- **Conventions** are in the plugin's own `CLAUDE.md`, read as information under rule 1: two
+  import forms in every module; the version changed in several places together (one of them,
+  `rig/checks/05-cron-script.sh`, in this rig); one module per outside command.
 - **Extra worker.** One proposal, a docs keeper, before review: it reads the diff and writes, in
   its outputs, what this rig's `README.md` needs for behaviour a user sees, since that guide is
   not in the plugin's repository. A duty reliably dropped when bundled with implementing, so it
