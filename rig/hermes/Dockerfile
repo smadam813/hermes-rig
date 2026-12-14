@@ -1,0 +1,25 @@
+# The rig's Hermes image: the pinned Hermes image plus the GitHub CLI (gh), so a worker can
+# reach GitHub. Entrypoint and user are the base image's (root, then the entrypoint drops to
+# hermes). Keep the FROM reference the same as x-hermes-image in compose.yaml.
+FROM nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761
+
+ARG GH_VERSION=2.107.0
+# The current signing key of GitHub's apt repository for gh (the older key expired 2026-09-05).
+ARG GH_KEY_FINGERPRINT=7F38BBB59D064DBCB3D84D725612B36462313325
+
+# GitHub's install steps for Debian (https://github.com/cli/cli/blob/trunk/docs/install_linux.md),
+# plus a check that the downloaded keyring holds the expected key before apt trusts it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gpg \
+ && mkdir -p -m 755 /etc/apt/keyrings \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && gpg --show-keys --with-colons /etc/apt/keyrings/githubcli-archive-keyring.gpg | grep -q "^fpr:::::::::${GH_KEY_FINGERPRINT}:" \
+ && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends "gh=${GH_VERSION}" \
+ && rm -rf /var/lib/apt/lists/*
+
+# git asks gh for github.com credentials (gh reads GH_TOKEN), for any user and any HOME.
+RUN git config --system credential.https://github.com.helper "" \
+ && git config --system --add credential.https://github.com.helper "!gh auth git-credential"

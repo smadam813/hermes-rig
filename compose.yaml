@@ -49,7 +49,9 @@ services:
         chmod 600 /opt/data/config.yaml
 
   hermes:
-    image: *hermes-image
+    # The pinned Hermes image plus gh (rig/hermes/Dockerfile).
+    build: ./rig/hermes
+    image: factory-hermes:local
     command: ["gateway", "run"]
     network_mode: "service:firewall"
     depends_on:

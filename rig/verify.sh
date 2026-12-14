@@ -89,5 +89,8 @@ else
   pass nothing-from-mac-writable
 fi
 
+# The GitHub CLI is in the image (it needs no token)
+inside gh --version >/dev/null 2>&1 && pass gh-present || fail gh-present "gh --version failed"
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "all checks passed"
