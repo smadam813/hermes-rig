@@ -245,6 +245,42 @@ was checked by hand only.
 - `hermes kanban create --model M` is accepted, and `hermes kanban show --json` then has
   `"model_override": "M"` on the task.
 
+## 12. Does `gh` work for a worker, through the firewall?
+
+**Result: not yet answered for a worker (SKIPPED: no token). The image half is confirmed.**
+Date: 2026-12-13. The `hermes` service is now built from `rig/hermes/Dockerfile` (the pinned Hermes
+image plus `gh` 2.107.0, installed from GitHub's apt repository after the keyring's fingerprint is
+checked) and runs as `factory-hermes:local`. The `tests` service stays on the plain pinned image.
+Command for the worker question: `sh rig/checks/11-gh-worker.sh`. A worker task runs
+`gh auth status`, `gh repo view "$OF_E2E_REPO" --json defaultBranchRef` and
+`git ls-remote https://github.com/$OF_E2E_REPO.git HEAD` in its own terminal and writes each exit
+status to a file; the script prints `RESULT: yes|no`, with the token replaced by `***` in any
+output it shows.
+
+Observed, without a token (`GH_TOKEN` and `OF_E2E_REPO` are not set in `.env` yet):
+
+- `docker compose up -d --build` built the image; `sh rig/verify.sh` passed every line, including
+  the new `gh-present`, and printed `all checks passed`.
+- `gh --version` as the `hermes` user: `gh version 2.107.0 (2026-12-10)`.
+- `git config --get-all credential.https://github.com.helper` as the `hermes` user prints an empty
+  line (the reset) and `!gh auth git-credential`, so the system git configuration is visible to
+  that user, and with `HOME=/nonexistent` too.
+- Unauthenticated `git ls-remote https://github.com/cli/cli.git HEAD` from inside the container
+  exited 0 and printed a commit id, so github.com is reachable through the firewall.
+- `compose.yaml` loads `.env` for `hermes` with `env_file: .env`, so `GH_TOKEN` and `OF_E2E_REPO`
+  reach the container's environment once set (not observed: both are unset here).
+- `sh rig/checks/11-gh-worker.sh` printed `RESULT: SKIPPED (set GH_TOKEN and OF_E2E_REPO in .env)`
+  and exited 0.
+
+Not yet known: whether Hermes passes `GH_TOKEN` through to a worker's terminal (Hermes may filter
+secret-looking variables from tool subprocesses), and whether `gh repo view` and an authenticated
+push work. That is spec 6.10.7 and is not met until the check prints `RESULT: yes`.
+
+For the next plan: once the owner sets `GH_TOKEN` (fine-grained, one test repository, contents and
+pull-request write) and `OF_E2E_REPO` in `.env` and runs `docker compose up -d`, rerun
+`sh rig/checks/11-gh-worker.sh`. If it prints `no`, fix the rig (environment or git configuration
+reaching worker terminals) before relying on `gh` in the plugin.
+
 ## Other notes for the next plan
 
 - In v1.0.3, unattended approvals are `approvals.unattended_mode`, `cron_mode` and

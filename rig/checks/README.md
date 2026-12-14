@@ -24,3 +24,4 @@ two each; check 5 waits for a cron minute; check 6 asks you a question.
 | `08-design-facts.sh` | Do the design's facts from the main branch hold on v1.0.3? |
 | `09-tool-context.sh` | What does a plugin tool see inside a board worker, and can it comment, create tasks and block its own task? (temporarily edits the plugin; restored from git) |
 | `10-task-transcript.sh` | Can a finished task's conversation be read with `hermes -p <profile> sessions export`, using the session id in the task's `owner_admitted` event? |
+| `11-gh-worker.sh` | Can a worker use `gh` and `git` against github.com through the firewall? Needs `GH_TOKEN` and `OF_E2E_REPO` in `.env`; prints `SKIPPED` without them. |
