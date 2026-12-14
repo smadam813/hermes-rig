@@ -18,9 +18,6 @@ usage() {
   echo "  PROVE_TIMEOUT=<seconds> (default 900) limits each command" >&2
 }
 
-cd "$(dirname "$0")/../../.." || exit 2
-h() { docker compose exec -T -u hermes hermes "$@"; }
-
 [ "$#" -eq 2 ] || { usage; exit 2; }
 repo=$1; file=$2
 case "$repo" in
@@ -28,7 +25,12 @@ case "$repo" in
   */*) ;;
   *) usage; exit 2 ;;
 esac
+case "/$repo/" in */./* | */../*) usage; exit 2 ;; esac   # no . or .. path component (the clone path is built from it)
+case "$file" in /*) ;; *) file=$PWD/$file ;; esac          # relative to where it was called, before the cd below
 [ -f "$file" ] || { echo "no commands file: $file" >&2; usage; exit 2; }
+
+cd "$(dirname "$0")/../../.." || exit 2
+h() { docker compose exec -T -u hermes hermes "$@"; }
 limit=${PROVE_TIMEOUT:-900}
 case "$limit" in "" | *[!0-9]*) echo "PROVE_TIMEOUT must be a number of seconds" >&2; exit 2 ;; esac
 
