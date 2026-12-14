@@ -1,12 +1,16 @@
 import contextlib
 import io
 import json
+import os
 import re
 import shlex
 import unittest
+from unittest import mock
+from pathlib import Path
 
 import cli
-from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, TmpDirMixin, make_tree, plugin_env, run_cli,
+from store import one
+from helpers import (SCORED_FOREMAN, SCORED_WRITER, FakeBoard, FakeGitHub, make_remote, TmpDirMixin, make_tree, plugin_env, run_cli,
                      fire_automation, fire_files, scored_files)
 
 
@@ -16,7 +20,7 @@ class VersionCommand(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = cli.main(["version"])
         self.assertEqual(code, 0)
-        self.assertEqual(out.getvalue().strip(), "open-factory 0.4.0")
+        self.assertEqual(out.getvalue().strip(), "open-factory 0.5.0")
 
     def test_unknown_subcommand_exits_2(self):
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
@@ -551,3 +555,168 @@ class ScoreCommands(TmpDirMixin, unittest.TestCase):
         code, out, err = run_cli(["score", "rnothing"], board=FakeBoard())
         self.assertEqual((code, out), (2, ""))
         self.assertIn("rnothing", err)
+
+
+class ApplyGitHubOutput(TmpDirMixin, unittest.TestCase):
+    def apply(self, protection="protected", kind="fine-grained", two=False):
+        from github import RepoInfo
+        gh = FakeGitHub()
+        gh.kind = kind
+        repos = [("acme", "app")] + ([("acme", "lib")] if two else [])
+        settings = "model_map:\n  default: local-model\nrepositories:\n"
+        listing = "repositories:\n"
+        for owner, name in repos:
+            key = f"{owner}/{name}"
+            gh.remotes[key] = str(make_remote(self, name))
+            gh.info[key] = RepoInfo("main", protection)
+            settings += f"  {key}:\n    github: true\n"
+            listing += f"  - owner: {owner}\n    name: {name}\n"
+        factory = f'schemaVersion: "0.1"\nname: demo\n{listing}workerDefaults:\n  model: m1\n'
+        root = make_tree(self.tmp, {"factory.yaml": factory})
+        return run_cli(["apply", str(root)], settings_text=settings, board=FakeBoard(), github=gh,
+                       environ={"GH_TOKEN": "github_pat_x"})
+
+    def test_cloned_and_protected(self):
+        code, out, err = self.apply()
+        self.assertEqual(code, 0, err)
+        self.assertIn("Cloned acme/app, default branch main, protected.\n", out)
+        self.assertNotIn("Warning", out)
+
+    def test_unprotected_warns(self):
+        _, out, _ = self.apply("unprotected")
+        self.assertIn("Cloned acme/app, default branch main, not protected.\n", out)
+        self.assertIn("Warning: acme/app's default branch main is not protected: anything holding the token "
+                      "can push to it.\n", out)
+
+    def test_unknown_protection_warns(self):
+        _, out, _ = self.apply("unknown")
+        self.assertIn("Cloned acme/app, default branch main, protection could not be checked.\n", out)
+        self.assertIn("Warning: could not check whether acme/app's default branch main is protected "
+                      "(the token may not be allowed to read that).\n", out)
+
+    def test_classic_token_warning_is_printed_once(self):
+        _, out, _ = self.apply(kind="classic", two=True)
+        self.assertEqual(out.count("Warning: GH_TOKEN does not look like a fine-grained token."), 1)
+        self.assertIn("Cloned acme/lib", out)
+
+    def test_scratch_factory_prints_no_github_lines(self):
+        gh = FakeGitHub()
+        code, out, _ = run_cli(["apply", str(make_tree(self.tmp))], board=FakeBoard(), github=gh)
+        self.assertEqual(code, 0)
+        self.assertNotIn("Cloned", out)
+        self.assertEqual(gh.calls, [])
+
+
+class PublishCommand(TmpDirMixin, unittest.TestCase):
+    """`status` and `publish` over a GitHub-backed run (a local bare repository stands in for GitHub)."""
+    SETTINGS = "model_map:\n  default: local-model\nrepositories:\n  acme/app:\n    github: true\n"
+    ENV = {"GH_TOKEN": "github_pat_x"}
+
+    def started(self, scratch=False):
+        from helpers import MINIMAL_FACTORY, apply_tree
+        from runtime import Runtime
+        self.gh = FakeGitHub()
+        settings = {}
+        if not scratch:
+            self.gh.remotes["acme/app"] = str(make_remote(self, "app"))
+            settings = {"repositories": {"acme/app": {"github": True}}}
+        _, self.board, self.store, settings = apply_tree(self, make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY}),
+                                                         settings, github=self.gh, environ=self.ENV)
+        self.home = Path(os.environ["OPEN_FACTORY_HOME"])
+        self.rt = Runtime(self.store, self.board, settings, github=self.gh)
+        self.run_id = self.rt.start_run("demo", "Fix it")
+        return self.run_id
+
+    def cli(self, argv):
+        return run_cli(argv, settings_text=self.SETTINGS, home=self.home, board=self.board, github=self.gh,
+                       environ=self.ENV)
+
+    def finish(self, commit=True):
+        from helpers import commit_file
+        if commit:
+            with self.store.read() as c:
+                commit_file(one(c, "SELECT worktree FROM publishes WHERE run_id=?", self.run_id)["worktree"],
+                            "b.txt", "work")
+        self.board.finish("t1", "Done.")
+        self.rt.task_completed("t1", "Done.")
+
+    def set_rows(self, *rows_):
+        """Replace the run's publishes rows with (repo, state, url, error, dirty) tuples."""
+        with self.store.tx() as c:
+            c.execute("DELETE FROM publishes WHERE run_id=?", (self.run_id,))
+            for row in rows_:
+                c.execute("INSERT INTO publishes (run_id, repo, state, url, error, dirty) VALUES (?, ?, ?, ?, ?, ?)",
+                          (self.run_id, *row))
+
+    def test_status_lines_for_each_state(self):
+        self.started()
+        self.set_rows(("o/a", "opened", "https://github.com/o/a/pull/1", None, 0),
+                      ("o/b", "opened", "https://github.com/o/b/pull/2", None, 1),
+                      ("o/c", "failed", None, "push refused:\n  ! [rejected]\n\thint: fetch first", 0), ("o/d", "skipped", None, None, 0),
+                      ("o/e", "pending", None, None, 0), ("o/f", "open", None, None, 0))
+        code, out, err = self.cli(["status", self.run_id])
+        self.assertEqual(code, 0, err)
+        status = out.splitlines().index("Status: running")
+        self.assertEqual(out.splitlines()[status + 1:status + 6], [
+            "Pull request: https://github.com/o/a/pull/1",
+            "Pull request: https://github.com/o/b/pull/2 (uncommitted changes were left in the worktree)",
+            f"Pull request: failed: push refused: ! [rejected] hint: fetch first. Retry with: hermes factory "
+            f"publish {self.run_id}",
+            "No changes in o/d",
+            "Pull request: pending for o/e"])
+        self.assertNotIn("o/f", out)
+
+    def test_publish_command_retries_and_exits_0(self):
+        self.started()
+        self.gh.fail["create_pr"] = "boom"
+        self.finish()
+        self.assertEqual(self.rt.describe(self.run_id)[0]["pull_requests"][0]["state"], "failed")
+        self.gh.fail.clear()
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.strip(), f"Pull request: {self.gh.prs[('acme/app', 'factory/' + self.run_id)]}")
+
+    def test_publish_command_exits_1_when_still_failing(self):
+        self.started()
+        self.gh.fail["create_pr"] = "boom"
+        self.finish()
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual(code, 1, err)
+        self.assertIn("Pull request: failed: ", out)
+        self.assertIn(f"Retry with: hermes factory publish {self.run_id}", out)
+
+    def test_publish_command_on_cancelled_run_says_it_is_not_published(self):
+        self.started()
+        with self.store.tx() as c:
+            c.execute("UPDATE runs SET status='cancelled' WHERE id=?", (self.run_id,))
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(out.strip(), f"Run {self.run_id} was cancelled; it is not published.")
+        self.assertEqual([c for c in self.gh.calls if c[0] == "create_pr"], [])
+
+    def test_publish_command_exits_1_when_a_row_is_still_pending(self):
+        self.started()
+        self.finish()
+        self.set_rows(("acme/app", "pending", None, None, 0))
+        with mock.patch("runtime.Runtime.publish", return_value=[]):   # the retry swallowed its error
+            code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("Pull request: pending for acme/app", out)
+
+    def test_publish_command_unknown_run_exits_2(self):
+        self.started()
+        code, out, err = self.cli(["publish", "rnothing"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("rnothing", err)
+
+    def test_publish_command_on_scratch_run(self):
+        self.started(scratch=True)
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, out.strip(), err), (0, f"Run {self.run_id} has no GitHub repositories.", ""))
+
+    def test_publish_command_on_running_run_exits_1(self):
+        self.started()
+        code, out, err = self.cli(["publish", self.run_id])
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(out.strip(), f"Run {self.run_id} is running; it is published when it finishes.")
+        self.assertEqual([c for c in self.gh.calls if c[0] == "create_pr"], [])

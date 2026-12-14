@@ -14,6 +14,7 @@ import time
 try:
     from . import compile as compiler, judge, scorers
     from .board import Board, BoardError
+    from .github import GitHub
     from .loader import NotAFactory
     from .repos import RepoError
     from .runtime import RunError, Runtime
@@ -26,6 +27,7 @@ except ImportError:
     import judge
     import scorers
     from board import Board, BoardError
+    from github import GitHub
     from loader import NotAFactory
     from repos import RepoError
     from runtime import RunError, Runtime
@@ -35,7 +37,7 @@ except ImportError:
     from validate import factory_label, validate_path
 
 NAME = "open-factory"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 GROUPS = (("error", "Refused"), ("warning", "Not enforced"), ("info", "Honoured"))
 
@@ -100,11 +102,17 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                                     "2: unknown run.")
     sr.add_argument("run", help="Run id")
     sr.add_argument("--json", action="store_true", help="Print the scores and the summary as JSON")
+    pub = sub.add_parser("publish", help="Push a finished run's branches and open (or retry) its pull requests",
+                         description="Retry the pull requests of a done run, failed ones included, and show them. "
+                                     "Exit 0: nothing failed; 1: a pull request still failed, or the run is not "
+                                     "done; 2: unknown run.")
+    pub.add_argument("run", help="Run id")
     r = sub.add_parser("remove", help="Remove an applied factory's profiles, board and compiled copy")
     r.add_argument("factory", help="Factory slug or name")
     r.add_argument("--force", action="store_true", help="Remove even though the factory has active runs")
 
 
+GITHUB_FACTORY = GitHub    # tests replace this to avoid running `gh`
 BOARD_FACTORY = Board    # tests replace this to avoid running `hermes`
 JUDGE = judge.complete   # tests replace this to avoid calling a model
 
@@ -150,9 +158,11 @@ def _apply(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    github = GITHUB_FACTORY()
     try:
         v, compiled = compiler.apply(Path(args.path), settings=settings, board=BOARD_FACTORY(), store=Store(),
-                                     allow_unenforced=args.allow_unenforced, force=args.force, environ=os.environ)
+                                     allow_unenforced=args.allow_unenforced, force=args.force, environ=os.environ,
+                                     github=github)
     except NotAFactory as exc:
         print(f"Not a factory: {args.path} ({exc.reason})", file=sys.stderr)
         return 2
@@ -172,7 +182,28 @@ def _apply(args: argparse.Namespace) -> int:
     print(f"Applied {compiled.name}: {len(compiled.profiles)} worker profile(s), board {compiled.board}.")
     for item in compiled.schedules:
         print(f"Scheduled {item['job']} ({item['schedule']}, UTC) for automation '{item['automation']}'.")
+    _print_github(compiled, github)
     return 0
+
+
+PROTECTION_TEXT = {"protected": "protected", "unprotected": "not protected",
+                   "unknown": "protection could not be checked"}
+
+
+def _print_github(compiled, github) -> None:
+    for key, info in compiled.github.items():
+        branch, protection = info["default_branch"], info["protection"]
+        print(f"{'Cloned' if info['cloned'] else 'Fetched'} {key}, default branch {branch}, "
+              f"{PROTECTION_TEXT[protection]}.")
+        if protection == "unprotected":
+            print(f"Warning: {key}'s default branch {branch} is not protected: anything holding the token "
+                  "can push to it.")
+        elif protection == "unknown":
+            print(f"Warning: could not check whether {key}'s default branch {branch} is protected "
+                  "(the token may not be allowed to read that).")
+    if compiled.github and github.token_kind() == "classic":
+        print("Warning: GH_TOKEN does not look like a fine-grained token. Use one scoped to this repository "
+              "with contents and pull-request write only.")
 
 
 def _list(args: argparse.Namespace) -> int:
@@ -308,6 +339,7 @@ def _run_text(d: dict) -> str:
     if d.get("skipped_firings"):
         lines.append(f"Skipped firings: {d['skipped_firings']} (last {d['last_skipped_at']})")
     lines.append(f"Status: {status}")
+    lines.extend(_pull_request_lines(d))
     if d["stage"]:
         lines.append(f"Stage: {d['stage']}")
     if d["waiting_on"]:
@@ -320,6 +352,50 @@ def _run_text(d: dict) -> str:
             if g["answer"] is not None:
                 lines.append(f"   Answer: {g['answer']}")
     return "\n".join(lines)
+
+
+def _pull_request_lines(d: dict) -> list[str]:
+    lines = []
+    for pr in d.get("pull_requests", []):
+        if pr["state"] == "opened":
+            lines.append(f"Pull request: {pr['url']}"
+                         + (" (uncommitted changes were left in the worktree)" if pr["dirty"] else ""))
+        elif pr["state"] == "failed":
+            reason = " ".join((pr["error"] or "").split())   # git's stderr can run to many lines
+            lines.append(f"Pull request: failed: {reason}. Retry with: hermes factory publish {d['run']}")
+        elif pr["state"] == "skipped":
+            lines.append(f"No changes in {pr['repo']}")
+        elif pr["state"] == "pending":
+            lines.append(f"Pull request: pending for {pr['repo']}")
+    return lines
+
+
+def _publish(args: argparse.Namespace) -> int:
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    runtime = Runtime(Store(), BOARD_FACTORY(), settings, github=GITHUB_FACTORY())
+    try:
+        d = runtime.describe(args.run)[0]
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not d["pull_requests"]:
+        print(f"Run {args.run} has no GitHub repositories.")
+        return 0
+    if d["status"] == "cancelled":
+        print(f"Run {args.run} was cancelled; it is not published.")
+        return 1
+    if d["status"] != "done":
+        print(f"Run {args.run} is {d['status']}; it is published when it finishes.")
+        return 1
+    runtime.publish(args.run, retry_failed=True)
+    d = runtime.describe(args.run)[0]
+    for line in _pull_request_lines(d):
+        print(line)
+    return 1 if any(pr["state"] in ("failed", "pending") for pr in d["pull_requests"]) else 0
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -475,6 +551,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _status(args)
     if command in ("resume", "cancel"):
         return _control(args, command)
+    if command == "publish":
+        return _publish(args)
     if command == "remove":
         return _remove(args)
     if command == "scores":

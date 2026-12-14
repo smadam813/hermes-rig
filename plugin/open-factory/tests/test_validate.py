@@ -14,7 +14,7 @@ class ValidateCommand(TmpDirMixin, unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         lines = out.strip().splitlines()
         self.assertEqual(lines[-1], "OK: demo can be applied.")
-        self.assertIn("Not enforced (1)", lines)
+        self.assertIn("Not enforced (2)", lines)
         self.assertIn("Honoured", lines)
         self.assertNotIn("Refused", out)
         self.assertIn("  workers/foreman/worker.md: Worker 'foreman' asks for model 'm1'; this runtime uses 'local-model' instead.", lines)

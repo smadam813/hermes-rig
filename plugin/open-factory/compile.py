@@ -13,21 +13,23 @@ from ruamel.yaml import YAML
 
 try:
     from . import automations, paths, repos
+    from .github import GitHub, GitHubError, redact, same_repo
     from .blueprint import Blueprint, parse_blueprint
     from .loader import FactoryTree, load_tree
     from .resolve import ResolvedFactory, resolve, slug as slugify
     from .store import Store, rows
-    from .support import model_for, model_id
+    from .support import model_for, model_id, repo_setting
     from .validate import Validation, validate_path
 except ImportError:
     import automations
     import paths
     import repos
+    from github import GitHub, GitHubError, redact, same_repo
     from blueprint import Blueprint, parse_blueprint
     from loader import FactoryTree, load_tree
     from resolve import ResolvedFactory, resolve, slug as slugify
     from store import Store, rows
-    from support import model_for, model_id
+    from support import model_for, model_id, repo_setting
     from validate import Validation, validate_path
 
 ACTIVE = ("running", "waiting", "paused")
@@ -36,7 +38,11 @@ MARKER = ".open-factory"    # in each profile folder: the slug of the factory th
 
 
 class ApplyRefused(Exception):
-    """apply or remove declined to touch anything. `code` is E_ACTIVE_RUNS, E_PROFILE_EXISTS or E_ROOT_CONFIG."""
+    """apply or remove declined to touch anything. `code` is E_ACTIVE_RUNS, E_PROFILE_EXISTS, E_ROOT_CONFIG,
+    E_REPO_CONFLICT (a repository's folder holds something that is not a clone of it), E_REPO_UNREACHABLE
+    (GitHub or git could not clone, fetch or describe a GitHub repository) or E_REPO_EMPTY (a GitHub repository
+    has no commits on its default branch). Every code is raised before the factory, its profiles or its board
+    are changed; the last two may leave a new clone behind, which the next apply fetches."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -60,6 +66,7 @@ class Compiled:
     schedules: list[dict] = field(default_factory=list)   # {"job", "automation", "schedule"} per cron job
     blueprint: Blueprint | None = None
     resolved: ResolvedFactory | None = None
+    github: dict[str, dict] = field(default_factory=dict)   # "owner/name" -> {default_branch, protection, cloned}
     tree: FactoryTree | None = None   # set by apply and load_compiled; never written to compiled.json
 
 
@@ -154,14 +161,16 @@ def _safe_name(name: str) -> bool:
 
 
 def apply(path: Path, *, settings: dict, board, store: Store, allow_unenforced: bool = False,
-          force: bool = False, environ: Mapping[str, str] | None = None) -> tuple[Validation, Compiled | None]:
+          force: bool = False, environ: Mapping[str, str] | None = None,
+          github=None) -> tuple[Validation, Compiled | None]:
     path = Path(path)
     v = validate_path(path, settings=settings, allow_unenforced=allow_unenforced, environ=environ)
     if not v.ok:
         return v, None
     slug = slugify(v.resolved.name)
     try:
-        return v, _apply(path, v, slug, settings=settings, board=board, store=store, force=force)
+        return v, _apply(path, v, slug, settings=settings, board=board, store=store, force=force,
+                                github=github)
     except ApplyRefused as exc:
         exc.validation = v
         raise
@@ -186,7 +195,8 @@ def _profile_home(pdir: Path) -> None:
         pdir.mkdir(parents=True, exist_ok=True)
 
 
-def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store: Store, force: bool) -> Compiled:
+def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store: Store, force: bool,
+           github=None) -> Compiled:
     resolved, tree = v.resolved, v.tree
     if not force:
         _refuse_active(store, slug, "re-apply")
@@ -209,6 +219,32 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
                 and _marker(profiles_dir / worker.profile) != slug:
             raise ApplyRefused("E_PROFILE_EXISTS", f"Hermes profile '{worker.profile}' already exists and was not "
                                                    "created by this factory; remove or rename it first.")
+
+    # Repositories: where each lives, and (before anything changes) whether a GitHub one's folder is in the way.
+    factory = tree.factory.data
+    repo_paths: dict[str, str] = {}
+    github_keys: list[str] = []
+    checkout: list[str] = []
+    entries = [(r, r.get("deferred") is True) for r in factory.get("repositories") or [] if isinstance(r, dict)]
+    for r, deferred in entries:
+        key = f"{r['owner']}/{r['name']}"
+        is_github, location = repo_setting(settings, key)
+        repo_paths[key] = location or str(paths.workspaces_root(settings) / "repos" / r["owner"] / r["name"])
+        if is_github and key not in github_keys:
+            github_keys.append(key)
+        if not deferred and key not in checkout:
+            checkout.append(key)
+    for w in resolved.workers.values():
+        for r in w.exec.required_repos:
+            key = f"{r.get('owner')}/{r.get('name')}"
+            if key in repo_paths and key not in checkout:
+                checkout.append(key)
+    if github_keys and github is None:
+        github = GitHub()
+    for key in github_keys:
+        _refuse_conflict(github, key, Path(repo_paths[key]))
+    # Clone or fetch each GitHub repository now: a GitHub or network failure must leave the factory as it was.
+    github_info = {key: _sync_github_repo(github, key, Path(repo_paths[key])) for key in github_keys}
 
     # The compiled copy of the tree.
     factory_dir = _factory_dir(slug)
@@ -260,31 +296,15 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     board_slug = f"of-{slug}"
     board.ensure_board(board_slug, resolved.name)
 
-    # Repositories.
-    factory = tree.factory.data
-    configured = settings.get("repositories") if isinstance(settings.get("repositories"), dict) else {}
-    repo_paths: dict[str, str] = {}
-    checkout: list[str] = []
-    entries = [(r, r.get("deferred") is True) for r in factory.get("repositories") or [] if isinstance(r, dict)]
-    for r, deferred in entries:
-        key = f"{r['owner']}/{r['name']}"
-        location = configured.get(key)
-        repo_paths[key] = str(location) if isinstance(location, str) and location else \
-            str(paths.workspaces_root(settings) / "repos" / r["owner"] / r["name"])
-        if not deferred and key not in checkout:
-            checkout.append(key)
-    for w in resolved.workers.values():
-        for r in w.exec.required_repos:
-            key = f"{r.get('owner')}/{r.get('name')}"
-            if key in repo_paths and key not in checkout:
-                checkout.append(key)
-    for location in repo_paths.values():
-        repos.ensure_repo(Path(location))
+    # Scratch repositories (the GitHub ones were cloned or fetched above).
+    for key, location in repo_paths.items():
+        if key not in github_keys:
+            repos.ensure_repo(Path(location))
 
     jobs, _ = automations.plan(tree, slug)
     compiled = Compiled(slug=slug, name=resolved.name, board=board_slug, source=str(path.resolve()),
                         applied_at=time.time(), profiles=names, models=models, repos=repo_paths,
-                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=[],
+                        checkout=checkout, skills=skills, tree_dir=tree_dir, schedules=[], github=github_info,
                         blueprint=v.blueprint, resolved=resolved, tree=tree)
     # Written before the jobs are made, so a refused job still leaves the factory applied; then written again
     # with the planned jobs that were created; if the sync fails, with the `of-<slug>.` jobs Hermes holds.
@@ -312,6 +332,49 @@ def _apply(path: Path, v: Validation, slug: str, *, settings: dict, board, store
     _set_schedules(compiled, created)
     _write_compiled(factory_dir, compiled)
     return compiled
+
+
+def _is_vacant(path: Path) -> bool:
+    return not path.exists() or (path.is_dir() and not any(path.iterdir()))
+
+
+def _refuse_conflict(github, key: str, path: Path) -> None:
+    """Refuse when path holds something that is not a clone of key. Local only; deletes nothing."""
+    if _is_vacant(path):
+        return
+    origin = repos.origin_url(path)
+    if origin is None or not (same_repo(origin, key) or origin == github.clone_url(key)):
+        raise ApplyRefused("E_REPO_CONFLICT", f"{path} already holds a repository that is not a clone of "
+                                              f"{key}. Move or delete it, then apply again.")
+
+
+def _sync_github_repo(github, key: str, path: Path) -> dict:
+    """Ask GitHub about key, then clone it into path, or fetch it when path already holds a clone of it.
+    A repository with no commits clones but has nothing to start a run from: refused as E_REPO_EMPTY."""
+    info = None
+    try:
+        url = github.clone_url(key)
+        info = github.repo_info(key)
+        cloned = _is_vacant(path)
+        if cloned:
+            repos.clone(url, path)
+        else:
+            repos.fetch(path)   # fails on an empty repository: origin has no HEAD to set
+    except (repos.RepoError, GitHubError) as exc:
+        # A clone that still holds no branch from origin after the failure is a clone of an empty repository.
+        if info is None or repos.origin_url(path) is None or _has_origin_branches(path):
+            raise ApplyRefused("E_REPO_UNREACHABLE", f"{key}: {redact(str(exc))}") from exc
+    if not _has_origin_branches(path):
+        raise ApplyRefused("E_REPO_EMPTY", f"{key} has no commits on its default branch {info.default_branch}. "
+                                           "Push a first commit, then apply again.")
+    return {"default_branch": info.default_branch, "protection": info.protection, "cloned": cloned}
+
+
+def _has_origin_branches(path: Path) -> bool:
+    try:
+        return repos.has_origin_branches(path)
+    except repos.RepoError:
+        return True   # cannot tell: report the original failure, not an empty repository
 
 
 def _set_schedules(compiled: Compiled, jobs: list[automations.Job]) -> None:

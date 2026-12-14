@@ -7,17 +7,74 @@ from blueprint import parse_blueprint
 from helpers import EXAMPLES, MINIMAL_FACTORY, TmpDirMixin, make_tree
 from loader import load_tree
 from resolve import resolve
-from support import classify, load_settings
+from support import classify, load_settings, repo_setting
 
 LOCAL = {"model_map": {"default": "local-model"}}
 
 
 class Support(TmpDirMixin, unittest.TestCase):
-    def classify(self, files=None, settings=LOCAL, allow=False, root=None):
+    def classify(self, files=None, settings=LOCAL, allow=False, root=None, environ=None):
         tree = load_tree(root or make_tree(self.tmp, files))[0]
         jobs = plan_jobs(tree, "demo")[0]
         return classify(tree, parse_blueprint(tree)[0], resolve(tree)[0], settings=settings, allow_unenforced=allow,
-                        scheduled=sorted({j.automation for j in jobs}))
+                        environ=environ, scheduled=sorted({j.automation for j in jobs}))
+
+    def test_repo_setting_forms(self):
+        s = {"repositories": {"a/one": "/x", "a/two": {"github": True}, "a/three": {"github": True, "path": "/y"},
+                              "a/four": {"github": "yes"}, "a/five": 3}}
+        self.assertEqual(repo_setting(s, "a/one"), (False, "/x"))
+        self.assertEqual(repo_setting(s, "a/two"), (True, None))
+        self.assertEqual(repo_setting(s, "a/three"), (True, "/y"))
+        self.assertEqual(repo_setting(s, "a/four"), (False, None))
+        self.assertEqual(repo_setting(s, "a/five"), (False, None))
+        self.assertEqual(repo_setting({}, "a/one"), (False, None))
+        self.assertEqual(repo_setting({"repositories": {"a/one": {"github": True, "path": ""}}}, "a/one"), (True, None))
+        self.assertEqual(repo_setting({"repositories": {"A/One": "/x"}}, "a/one"), (False, None))
+
+    def _repo_findings(self, settings, environ, factory_repos=None):
+        files = None
+        if factory_repos is not None:
+            files = {"factory.yaml": MINIMAL_FACTORY.split("repositories:")[0] + "repositories:\n" + factory_repos}
+        return self.classify(files, settings={**LOCAL, **settings}, environ=environ)
+
+    def test_github_repository_is_honoured_with_a_token(self):
+        f = self._repo_findings({"repositories": {"acme/app": {"github": True}}}, {"GH_TOKEN": "t"})
+        self.assertIn(("I_HONOURED", "repository acme/app cloned from GitHub"),
+                      [(x.code, x.message) for x in f if "cloned" in x.message])
+        self.assertEqual([x for x in f if x.code in ("E_GITHUB_TOKEN",) or "scratch" in x.message], [])
+
+    def test_github_repository_without_token_is_refused(self):
+        for env in ({}, {"GH_TOKEN": ""}):
+            f = self._repo_findings({"repositories": {"acme/app": {"github": True}}}, env)
+            errs = [x for x in f if x.code == "E_GITHUB_TOKEN"]
+            self.assertEqual(len(errs), 1)
+            self.assertEqual((errs[0].severity, errs[0].path), ("error", "factory.yaml"))
+            self.assertEqual(errs[0].message, "Repository acme/app is marked github: true but GH_TOKEN is not set.")
+
+    def test_github_repository_reads_os_environ_when_environ_is_none(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}):
+            f = self._repo_findings({"repositories": {"acme/app": {"github": True}}}, None)
+        self.assertEqual([x for x in f if x.code == "E_GITHUB_TOKEN"], [])
+        with mock.patch.dict(os.environ, {}, clear=True):
+            f = self._repo_findings({"repositories": {"acme/app": {"github": True}}}, None)
+        self.assertEqual(len([x for x in f if x.code == "E_GITHUB_TOKEN"]), 1)
+
+    def test_scratch_repository_is_reported_not_enforced(self):
+        f = self._repo_findings({}, {})
+        msgs = [x for x in f if "scratch" in x.message]
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual((msgs[0].code, msgs[0].severity, msgs[0].path), ("W_NOT_ENFORCED", "warning", "factory.yaml"))
+        self.assertEqual(msgs[0].message, "Repository acme/app is a local scratch repository: "
+                         "nothing is cloned from or pushed to GitHub.")
+
+    def test_repository_findings_are_once_per_key_in_listed_order(self):
+        repos = ("  - {owner: acme, name: zed}\n  - {owner: acme, name: app}\n  - {owner: acme, name: zed}\n"
+                 "  - not-a-mapping\n  - {owner: acme}\n")
+        f = self._repo_findings({"repositories": {"acme/app": {"github": True}}}, {"GH_TOKEN": "t"}, repos)
+        got = [x.message for x in f if "acme/" in x.message and ("scratch" in x.message or "cloned" in x.message)]
+        self.assertEqual(got, ["Repository acme/zed is a local scratch repository: nothing is cloned from or pushed to GitHub.",
+                               "repository acme/app cloned from GitHub"])
 
     def test_model_mapped_warning_names_both_models(self):
         f = [x for x in self.classify() if x.code == "W_MODEL_MAPPED"]
@@ -73,7 +130,8 @@ class Support(TmpDirMixin, unittest.TestCase):
     def test_schedule_trigger_is_honoured_not_warned(self):
         auto = "---\ntriggers: [{provider: schedule, event: cron_fired, schedule: {cron: '0 9 * * *'}}]\n---\nGo.\n"
         f = self.classify({"automations/nightly/automation.md": auto})
-        self.assertEqual([x for x in f if x.code == "W_NOT_ENFORCED"], [])
+        self.assertEqual([x.message for x in f if x.code == "W_NOT_ENFORCED"],
+                         ["Repository acme/app is a local scratch repository: nothing is cloned from or pushed to GitHub."])
         self.assertIn("1 schedule automation", " ".join(x.message for x in f if x.code == "I_HONOURED"))
 
     def test_honoured_summary_counts(self):

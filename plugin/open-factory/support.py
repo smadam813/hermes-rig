@@ -5,9 +5,10 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 try:
-    from . import paths
+    from . import github, paths
     from .findings import Finding, error, info, warning
 except ImportError:
+    import github
     import paths
     from findings import Finding, error, info, warning
 
@@ -71,6 +72,18 @@ class _Report:
 
     def not_enforced(self, path: str, message: str) -> None:
         self.out.append(warning("W_NOT_ENFORCED", path, message))
+
+
+def repo_setting(settings: dict, key: str) -> tuple[bool, str | None]:
+    """(is the repository on GitHub, its configured path or None) for `owner/name` in the settings."""
+    repos = settings.get("repositories") if isinstance(settings, dict) else None
+    value = repos.get(key) if isinstance(repos, dict) else None
+    if isinstance(value, str):
+        return False, value
+    if isinstance(value, dict):
+        path = value.get("path")
+        return value.get("github") is True, path if isinstance(path, str) and path else None
+    return False, None
 
 
 def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: bool,
@@ -163,6 +176,22 @@ def classify(tree, blueprint, resolved, *, settings: dict, allow_unenforced: boo
         if isinstance(repo, dict) and repo.get("deferred") is True:
             r.not_enforced(F, f"Repository {repo.get('owner')}/{repo.get('name')} is deferred; deferred checkout is not "
                               "enforced (it is prepared like any other repository).")
+    token_set = bool(github.token(environ))
+    seen_repos: set[str] = set()
+    for repo in _list(factory.get("repositories")):
+        if not isinstance(repo, dict) or not repo.get("owner") or not repo.get("name"):
+            continue
+        key = f"{repo['owner']}/{repo['name']}"
+        if key in seen_repos:
+            continue
+        seen_repos.add(key)
+        if repo_setting(settings, key)[0]:
+            if token_set:
+                r.out.append(info("I_HONOURED", "", f"repository {key} cloned from GitHub"))
+            else:
+                r.out.append(error("E_GITHUB_TOKEN", F, f"Repository {key} is marked github: true but GH_TOKEN is not set."))
+        else:
+            r.not_enforced(F, f"Repository {key} is a local scratch repository: nothing is cloned from or pushed to GitHub.")
 
     # --- network policy ---
     policy_docs = [(F, "factory.yaml", factory.get("networkPolicy"))]

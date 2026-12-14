@@ -1,0 +1,25 @@
+#!/command/with-contenv /bin/sh
+# shellcheck shell=sh
+# Runs as root at every container start (s6 cont-init). Hermes strips GH_TOKEN and GITHUB_TOKEN
+# from the environment of every tool subprocess, a worker's terminal included, and its
+# terminal.env_passthrough setting cannot re-allow them (docs/rig-findings.md, finding 12). So the
+# token from .env is also written as gh's login into GH_CONFIG_DIR, a tmpfs (compose.yaml) that
+# only the hermes user can read: gh, and git through gh's credential helper, then work in every
+# process without the variable. Nothing goes to the data volume, and the token is never printed.
+set -eu
+
+dir="${GH_CONFIG_DIR:-}"
+[ -n "$dir" ] || exit 0
+mkdir -p "$dir"
+chown hermes:hermes "$dir"
+chmod 700 "$dir"
+rm -f "$dir/hosts.yml"
+
+token="${GH_TOKEN:-}"
+[ -n "$token" ] || exit 0
+case "$token" in
+  *[!A-Za-z0-9_]*) echo "03-gh-config: GH_TOKEN has unexpected characters; gh login not written" >&2; exit 0 ;;
+esac
+umask 077
+printf 'github.com:\n    oauth_token: %s\n    git_protocol: https\n' "$token" > "$dir/hosts.yml"
+chown hermes:hermes "$dir/hosts.yml"

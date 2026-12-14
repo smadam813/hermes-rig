@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from . import automations, compile as compiler, engine, paths, prompts, repos, scorers
+    from . import automations, compile as compiler, engine, paths, prompts, publish as publisher, repos, scorers
     from .board import ACTOR as BOARD_ACTOR, Board, BoardError
+    from .github import GitHub, redact
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
     from .resolve import slug as slugify
     from .store import Store, event, insert, one, rows, update
@@ -21,8 +22,10 @@ except ImportError:
     import compile as compiler
     import engine
     from board import ACTOR as BOARD_ACTOR, Board, BoardError
+    from github import GitHub, redact
     import paths
     import prompts
+    import publish as publisher
     import repos
     import scorers
     from prompts import MAX_OUTPUT_CHARS, task_body, task_title
@@ -48,7 +51,8 @@ RETRY_NOTE = "This stage is being retried after the run was paused."
 
 class RunError(Exception):
     """`code`: unknown_factory | unknown_run | unknown_stage | unknown_worker | not_paused | no_open_gate | finished
-    | unknown_automation | empty_automation | automation_active (with `run` and `status`: the open run in the way)."""
+    | unknown_automation | empty_automation | automation_active (with `run` and `status`: the open run in the way)
+    | fetch_failed."""
 
     def __init__(self, code: str, message: str = "", *, run: str | None = None, status: str | None = None):
         super().__init__(message or code)
@@ -93,9 +97,21 @@ class _Spawned:
     worker: str
 
 
+@dataclass
+class _Checkout:
+    """A repository a run checks out. `base` and `base_sha` are set for a GitHub clone only: the default branch
+    and the commit the run's branch starts from, read after a fetch when the run starts."""
+    key: str
+    path: Path
+    worktree: Path
+    base: str | None = None
+    base_sha: str | None = None
+
+
 class Runtime:
-    def __init__(self, store: Store, board, settings: dict, now: Callable[[], float] = time.time):
+    def __init__(self, store: Store, board, settings: dict, now: Callable[[], float] = time.time, github=None):
         self.store, self.board, self.settings, self.now = store, board, settings, now
+        self.github = github   # None until something needs gh: see gh()
         self.last_board_error: str | None = None   # set by start_run when the run is stored but its task is not
         self.rng: Callable[[], float] = random.random   # decides sampling; tests replace it
 
@@ -111,13 +127,33 @@ class Runtime:
                 return compiler.load_compiled(d["slug"])
         raise RunError("unknown_factory", f"No applied factory '{factory}'.")
 
-    def _worktrees(self, compiled, workdir: Path, run_id: str, extra_repos=()) -> None:
+    def gh(self):
+        """The GitHub client, made on first use."""
+        if self.github is None:
+            self.github = GitHub()
+        return self.github
+
+    @staticmethod
+    def _checkouts(compiled, workdir: Path, extra_repos=()) -> list[_Checkout]:
+        """The repositories a run checks out. Each GitHub clone is fetched first, so the run starts from its
+        current default branch even if that was renamed after apply. Runs git: never call inside a transaction."""
         keys = [*compiled.checkout, *(k for k in extra_repos if k not in compiled.checkout)]
         names = [key.split("/", 1)[1] for key in keys]
+        out = []
         for key in keys:
             owner, name = key.split("/", 1)
             folder = f"{owner}-{name}" if names.count(name) > 1 else name
-            repos.add_worktree(Path(compiled.repos[key]), workdir / folder, f"factory/{run_id}")
+            checkout = _Checkout(key, Path(compiled.repos[key]), workdir / folder)
+            if key in compiled.github:
+                try:
+                    repos.fetch(checkout.path)
+                    checkout.base = repos.default_branch(checkout.path)
+                    checkout.base_sha = repos.rev(checkout.path, "origin/" + checkout.base)
+                except repos.RepoError as exc:   # not chained: the raw message may hold the token
+                    raise RunError("fetch_failed", f"Could not fetch {key}, so the run was not started: "
+                                                   f"{redact(str(exc))}") from None
+            out.append(checkout)
+        return out
 
     def start_run(self, factory: str, request: str, entry_stage: str | None = None, *, worker: str | None = None,
                   automation: str | None = None, model: str | None = None, model_worker: str | None = None,
@@ -144,8 +180,11 @@ class Runtime:
             raise RunError("unknown_stage", f"'{entry_stage}' is not a stage: this factory has no blueprint.")
         run_id = "r" + secrets.token_hex(4)
         workdir = paths.workspaces_root(self.settings) / "runs" / run_id
+        checkouts = self._checkouts(compiled, workdir, extra_repos)   # before the folder: a failed fetch leaves none
         workdir.mkdir(parents=True, exist_ok=True)
-        self._worktrees(compiled, workdir, run_id, extra_repos)
+        branch = f"factory/{run_id}"
+        for co in checkouts:
+            repos.add_worktree(co.path, co.worktree, branch, start=co.base_sha if co.base else None)
         now = self.now()
         overrides = json.dumps({"worker": model_worker, "model": model}) if model is not None else None
         with self.store.tx() as c:
@@ -171,6 +210,11 @@ class Runtime:
                        automation=automation, overrides=overrides, created_at=now, updated_at=now)
                 insert(c, "assignments", kind="single", worker=single, scope="", stage="", final=1, **fields)
                 event(c, run_id, "run_started", factory=compiled.slug, entry_stage=None, automation=automation)
+            for co in checkouts:
+                if co.base is not None:
+                    insert(c, "publishes", run_id=run_id, repo=co.key, path=str(co.path), worktree=str(co.worktree),
+                           branch=branch, base=co.base, base_sha=co.base_sha, state="open", created_at=now,
+                           updated_at=now)
         self.last_board_error = None
         try:
             self.materialize(run_id)
@@ -224,6 +268,7 @@ class Runtime:
                 return []
             pending = rows(c, "SELECT * FROM assignments WHERE run_id=? AND state='pending' ORDER BY id", run_id)
             history = self._history(c, run_id)
+            github = one(c, "SELECT 1 FROM publishes WHERE run_id=? LIMIT 1", run_id) is not None
         if not pending:
             return []
         compiled = self._compiled(run["factory"])
@@ -243,7 +288,7 @@ class Runtime:
             stage = bp.stages.get(a["stage"]) if bp is not None and a["kind"] == "work" else None
             options = engine.options(bp, engine.from_json(run["frames"])) if a["kind"] == "route" else []
             body = task_body(run=run, factory_name=compiled.name, kind=a["kind"], stage=stage, options=options,
-                             history=history, note=a["note"])
+                             history=history, note=a["note"], github=github)
             title = task_title(run_id, a["kind"], a["stage"], run["request"], worker=a["worker"], prompt=a["note"])
             task_id = self.board.create_task(run["board"], title=title, body=body,
                                              assignee=compiled.profiles[a["worker"]], workdir=run["workdir"],
@@ -706,6 +751,7 @@ class Runtime:
             return
         run_id, repeat = found
         self.queue_scores(run_id)   # after the commit, before any board call; a repeat adds nothing
+        self.publish(run_id)        # only a run that just became done has rows to publish
         if not repeat:
             self.materialize(run_id)
 
@@ -740,7 +786,23 @@ class Runtime:
             if ends_run and run["status"] in (*ACTIVE_RUN, "paused"):   # the work is finished even when paused
                 update(c, "runs", run["id"], status="done", updated_at=now)
                 event(c, run["id"], "run_done", task=task_id, summary=summary)
+                self._mark_publishable(c, run["id"], now)
         return a["run_id"], False
+
+    @staticmethod
+    def _mark_publishable(c, run_id: str, now: float) -> None:
+        """In the transaction that marks the run done: its GitHub repositories are due to be published."""
+        c.execute("UPDATE publishes SET state='pending', updated_at=? WHERE run_id=? AND state='open'", (now, run_id))
+
+    def publish(self, run_id: str, *, retry_failed: bool = False) -> list[dict]:
+        """Push a done run's branches and open its pull requests (publish.publish_run). Never raises, and never
+        changes the run or its scoring: a failure is logged and [] returned."""
+        try:
+            return publisher.publish_run(self.store, self.board, self.gh(), run_id, now=self.now,
+                                         retry_failed=retry_failed)
+        except Exception:
+            log_exception(f"publish {run_id}")
+            return []
 
     def queue_scores(self, run_id: str, *, force: bool = False) -> int:
         """Write the score rows that are due for the run. Never raises: a failure is logged and counts as 0."""
@@ -815,7 +877,10 @@ class Runtime:
                "skipped_firings": skipped["n"],
                "last_skipped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(skipped["last"]))
                if skipped["n"] else "",
-               "visits": []}
+               "visits": [],
+               "pull_requests": [{"repo": r["repo"], "state": r["state"], "url": r["url"] or "",
+                                  "error": r["error"] or "", "dirty": bool(r["dirty"])}
+                                 for r in rows(c, "SELECT * FROM publishes WHERE run_id=? ORDER BY repo", run["id"])]}
         if visits:
             for v in rows(c, "SELECT * FROM visits WHERE run_id=? ORDER BY id", run["id"]):
                 gates = [{"name": g["name"], "state": g["state"], "question": g["question"], "answer": g["answer"]}
@@ -846,6 +911,7 @@ class Runtime:
             done = one(c, "SELECT 1 AS x FROM runs WHERE id=? AND status='done'", run_id) is not None
         if done:   # the final task had already handed off: the run ends here, so its scores are due
             self.queue_scores(run_id)
+            self.publish(run_id)
 
     def _resume(self, run_id: str) -> None:
         """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
@@ -881,6 +947,7 @@ class Runtime:
                 update(c, "assignments", a["id"], state="finished")
                 update(c, "runs", run_id, status="done", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_done", task=a["task_id"], summary=None)
+                self._mark_publishable(c, run_id, now)
                 return
             # Blocked for the gate: its event is written, or it is too young for its block to have been
             # recorded yet (the opener blocks, then records gate_blocked).
@@ -948,6 +1015,14 @@ class Runtime:
                 self._reconcile_run(run_id)
             except Exception:
                 log_exception(f"reconcile {run_id}")
+        with self.store.read() as c:   # a done run whose publishing a crash or failed hook left undone
+            pending = [r["run_id"] for r in rows(c, "SELECT DISTINCT run_id FROM publishes WHERE state='pending' "
+                                                    "ORDER BY run_id")]
+        for run_id in pending:
+            try:
+                self.publish(run_id)
+            except Exception:
+                log_exception(f"reconcile publish {run_id}")
 
     def _reconcile_run(self, run_id: str) -> None:
         self.materialize(run_id)

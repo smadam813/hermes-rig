@@ -84,9 +84,14 @@ The report sorts everything into three groups:
   substitutions (every model is mapped to the local one by `model_map` in
   `rig/config/open-factory.yaml`), harnesses, runners, secrets, MCP servers, integrations,
   cloud providers, webhooks, non-schedule triggers, benchmarks and deferred repositories.
+  A repository that is not marked `github: true` in the settings gets a line here too: it is
+  a local scratch repository and nothing is cloned from or pushed to GitHub.
   Files the validator did not read (for example `webhooks/x.yml` or a worker folder
   without `worker.md`) are listed here too; symlinks are never followed and are refused.
-- **Honoured:** workers, skills, the blueprint, schedule automations that get a cron job, and scorers.
+- **Honoured:** workers, skills, the blueprint, schedule automations that get a cron job, scorers,
+  and repositories marked `github: true` (`repository <owner>/<name> cloned from GitHub`). If
+  `GH_TOKEN` is not set in the container, such a repository is refused instead
+  (`E_GITHUB_TOKEN`).
 
 The last line is `OK: <name> can be applied.` or `FAILED: <N> problem(s) must be fixed.`
 
@@ -144,10 +149,11 @@ Workers drive a run themselves with four tools the plugin gives them (`factory_s
 board `of-<factory>`: each task's title starts with its run id.
 
 **Where runs work.** Each run gets `/workspaces/runs/<run>/`, with a git worktree of each of
-the factory's repositories on branch `factory/<run>`. The repositories themselves are scratch
-repositories under `/workspaces/repos/<owner>/<name>`, made by apply with one empty commit. They are
-local only: nothing is cloned from or pushed to GitHub, and a pull request a factory talks about
-is never opened. Models named in a factory are not used as written; `model_map` in
+the factory's repositories on branch `factory/<run>`. By default the repositories are scratch
+repositories under `/workspaces/repos/<owner>/<name>`, made by apply with one empty commit: they
+are local only, nothing is cloned from or pushed to GitHub, and a pull request a factory talks
+about is not opened. A repository you mark `github: true` is the exception: see "Real
+repositories" below. Models named in a factory are not used as written; `model_map` in
 `rig/config/open-factory.yaml` maps each one to the local model (validate lists the mapping
 under "Not enforced").
 
@@ -167,6 +173,81 @@ under "Not enforced").
   and archives its unfinished tasks. Start a new run to try again.
 
 End-to-end scripts that exercise all of this against the local model are in `rig/e2e/`.
+
+## Real repositories
+
+A repository can be a real GitHub repository instead of a scratch one. Runs then branch from its
+current default branch, and a finished run ends in a pull request that the plugin opens.
+
+1. **Make a token.** On GitHub, create a fine-grained personal access token (Settings,
+   Developer settings) for **one repository only**, with the permissions Contents and Pull
+   requests set to read and write, and nothing else. Use a test repository first.
+2. **Put it in `.env`** (gitignored, next to `compose.yaml`): `GH_TOKEN=<the token>`. At every
+   start the container also writes it as `gh`'s login into `/run/gh`, a memory-only folder only
+   the `hermes` user can read, because Hermes removes `GH_TOKEN` from workers' terminals
+   (`docs/rig-findings.md`, finding 12). A changed token takes effect after `docker compose up -d`.
+3. **List the repository** in `rig/config/open-factory.yaml`:
+
+   ```yaml
+   repositories:
+     owner/name:
+       github: true
+   ```
+
+   An optional `path:` key beside `github: true` chooses where the clone lives (default:
+   `/workspaces/repos/<owner>/<name>`).
+
+   The factory must name the same repository in its `repositories`. Anything not listed stays a
+   scratch repository.
+4. **Rebuild and restart:** `docker compose up -d --build` (the image carries the `gh` tool).
+
+**Apply.** `hermes factory apply` clones the repository to `/workspaces/repos/<owner>/<name>`
+(or fetches it, if that clone is already there) and prints `Cloned <owner>/<name>, default
+branch <branch>, <protected | not protected | protection could not be checked>.` It adds a
+warning when the default branch is not protected (anything holding the token could push to it),
+when that could not be checked, and when `GH_TOKEN` is not a fine-grained token. Apply is refused
+with `E_REPO_CONFLICT`, before anything is changed, if the repository's folder already holds
+something else (a scratch repository from an earlier apply, or a clone of another repository;
+nothing is deleted: move or remove the folder yourself), with `E_REPO_UNREACHABLE` when
+GitHub or git cannot clone, fetch or describe the repository, and with `E_REPO_EMPTY` when the
+repository has no commits yet (push a first commit, then apply again). These two are checked
+before the factory, its profiles or its board change, so a failed re-apply leaves the factory
+as it was. A clone whose `origin` is written
+differently (`https://github.com/Owner/Name`, no `.git`) is recognised as the same repository.
+An `origin` written as an ssh URL (`git@github.com:owner/name.git`) is recognised too, but
+fetches over SSH, and the rig has no SSH key.
+
+**Run.** Each run fetches the repository first and branches `factory/<run>` from the default
+branch as it is then (a branch renamed since apply is followed). If the fetch fails the run is
+refused with `fetch_failed` and nothing is started. The commit it started from is recorded.
+
+**When the run finishes** (`done`), the plugin pushes `factory/<run>` (never with force, and
+never anything else) and opens a pull request into the default branch, or finds the one that is
+already open. The title is the request's first line, cut to 72 characters. If the worker
+committed nothing, there is nothing to push and the repository is marked skipped. Changes a
+worker left uncommitted are never committed for it: the pull request is opened for what was
+committed and `status` says that uncommitted changes remain in the worktree. Commits the worker
+made on another branch or a detached HEAD are not pushed either: the repository is marked failed
+until they are moved onto `factory/<run>` (in the worktree, `git checkout -B factory/<run>`) and
+the run is published again. A failed push or
+pull request (an expired token, say) leaves the run `done` and its worktree in place.
+
+`hermes factory status <run>` shows one line per repository:
+
+- `Pull request: <address>`, with `(uncommitted changes were left in the worktree)` if they were;
+- `Pull request: failed: <reason>. Retry with: hermes factory publish <run>`, the reason on one
+  line and never containing the token;
+- `Pull request: pending for <owner>/<name>`, while the run is finishing;
+- `No changes in <owner>/<name>`, when nothing was committed.
+
+`hermes factory publish <run>` pushes and opens the pull request again for a finished run, for
+instance after replacing an expired token (put the new one in `.env` and run `docker compose up -d`).
+It finds an existing pull request rather than opening a second one. A run that is not finished is
+told to wait, a cancelled run is told it is not published (exit 1), and a run with no GitHub repository
+says so. It exits 1 if any pull request is still failed or pending afterwards.
+
+**Upgrading from 0.4.0.** Rebuild the image and restart (`docker compose up -d --build`) so the
+long-running processes load 0.5.0; an existing run store is upgraded in place.
 
 ## Scores
 
@@ -273,6 +354,11 @@ Factory workers run unattended, so in `rig/config/config.yaml` the unattended, c
 one-shot approval modes are set to `approve`: inside this container, those runs execute
 "dangerous" commands without asking. Interactive chat keeps Hermes's `smart` approvals.
 
-The container holds no credentials. Because it has open internet access, a worker could
-fetch and run anything public, and could send out whatever is inside the container. Do not
-put private code or secrets in this rig without revisiting that decision.
+The container holds no credentials, with one optional exception: `GH_TOKEN` from `.env`, which is
+there only so the plugin and `gh` can work with repositories you mark `github: true`. A worker
+can do anything that token can do, and it can read it from `gh`'s login in `/run/gh`. The real limits are
+the token's scope (one repository, contents and pull requests only) and the protection of that
+repository's default branch, so set both. Listing a private repository is your decision: the
+container has open internet access, so a worker could send out anything inside it, a clone
+included. Apart from that token, do not put private code or secrets in this rig without revisiting
+that decision.
