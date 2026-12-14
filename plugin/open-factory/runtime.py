@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from . import automations, compile as compiler, engine, paths, prompts, repos, scorers
+    from . import automations, compile as compiler, engine, paths, prompts, publish as publisher, repos, scorers
     from .board import ACTOR as BOARD_ACTOR, Board, BoardError
     from .github import GitHub, redact
     from .prompts import MAX_OUTPUT_CHARS, task_body, task_title
@@ -25,6 +25,7 @@ except ImportError:
     from github import GitHub, redact
     import paths
     import prompts
+    import publish as publisher
     import repos
     import scorers
     from prompts import MAX_OUTPUT_CHARS, task_body, task_title
@@ -750,6 +751,7 @@ class Runtime:
             return
         run_id, repeat = found
         self.queue_scores(run_id)   # after the commit, before any board call; a repeat adds nothing
+        self.publish(run_id)        # only a run that just became done has rows to publish
         if not repeat:
             self.materialize(run_id)
 
@@ -784,7 +786,23 @@ class Runtime:
             if ends_run and run["status"] in (*ACTIVE_RUN, "paused"):   # the work is finished even when paused
                 update(c, "runs", run["id"], status="done", updated_at=now)
                 event(c, run["id"], "run_done", task=task_id, summary=summary)
+                self._mark_publishable(c, run["id"], now)
         return a["run_id"], False
+
+    @staticmethod
+    def _mark_publishable(c, run_id: str, now: float) -> None:
+        """In the transaction that marks the run done: its GitHub repositories are due to be published."""
+        c.execute("UPDATE publishes SET state='pending', updated_at=? WHERE run_id=? AND state='open'", (now, run_id))
+
+    def publish(self, run_id: str, *, retry_failed: bool = False) -> list[dict]:
+        """Push a done run's branches and open its pull requests (publish.publish_run). Never raises, and never
+        changes the run or its scoring: a failure is logged and [] returned."""
+        try:
+            return publisher.publish_run(self.store, self.board, self.gh(), run_id, now=self.now,
+                                         retry_failed=retry_failed)
+        except Exception:
+            log_exception(f"publish {run_id}")
+            return []
 
     def queue_scores(self, run_id: str, *, force: bool = False) -> int:
         """Write the score rows that are due for the run. Never raises: a failure is logged and counts as 0."""
@@ -890,6 +908,7 @@ class Runtime:
             done = one(c, "SELECT 1 AS x FROM runs WHERE id=? AND status='done'", run_id) is not None
         if done:   # the final task had already handed off: the run ends here, so its scores are due
             self.queue_scores(run_id)
+            self.publish(run_id)
 
     def _resume(self, run_id: str) -> None:
         """Rule 9: set a paused run going again. A blocked task is unblocked; otherwise the stage is queued again.
@@ -925,6 +944,7 @@ class Runtime:
                 update(c, "assignments", a["id"], state="finished")
                 update(c, "runs", run_id, status="done", pause_reason=None, updated_at=now)
                 event(c, run_id, "run_done", task=a["task_id"], summary=None)
+                self._mark_publishable(c, run_id, now)
                 return
             # Blocked for the gate: its event is written, or it is too young for its block to have been
             # recorded yet (the opener blocks, then records gate_blocked).
@@ -992,6 +1012,14 @@ class Runtime:
                 self._reconcile_run(run_id)
             except Exception:
                 log_exception(f"reconcile {run_id}")
+        with self.store.read() as c:   # a done run whose publishing a crash or failed hook left undone
+            pending = [r["run_id"] for r in rows(c, "SELECT DISTINCT run_id FROM publishes WHERE state='pending' "
+                                                    "ORDER BY run_id")]
+        for run_id in pending:
+            try:
+                self.publish(run_id)
+            except Exception:
+                log_exception(f"reconcile publish {run_id}")
 
     def _reconcile_run(self, run_id: str) -> None:
         self.materialize(run_id)
