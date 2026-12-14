@@ -6,6 +6,7 @@ from unittest import mock
 
 import paths
 from helpers import MINIMAL_FACTORY, FakeGitHub, TmpDirMixin, apply_tree, commit_file, make_remote, make_tree, remote_seed
+import publish
 from publish import TITLE_LIMIT, pr_body, pr_title
 from runtime import Runtime
 from store import one, rows
@@ -43,6 +44,28 @@ class PrText(unittest.TestCase):
             self.assertIn("Run: r1", body)
         self.assertNotIn("## Summary", plain)
         self.assertNotIn(DIRTY, plain)
+
+    def test_body_with_final_stage_outputs(self):
+        tail = "\n\n---\nOpened by open-factory. Factory: demo. Run: r1."
+        both = pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(both, "Fix it\n\n## Summary\n\nDone.\n\n## Final stage\n\nLeft out: e2e." + tail)
+        only = pr_body(request="Fix it", run_id="r1", factory="demo", summary=None, outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(only, "Fix it\n\n## Final stage\n\nLeft out: e2e." + tail)
+        # the summary repeats the outputs (different spacing and case): shown once, as the summary
+        same = pr_body(request="Fix it", run_id="r1", factory="demo", summary="All good.  LEFT OUT:\ne2e.",
+                       outputs="Left out: e2e.", dirty=False)
+        self.assertEqual(same.count("e2e"), 1)
+        self.assertIn("## Summary", same)
+        self.assertNotIn("## Final stage", same)
+        # the summary is a fragment of the outputs: shown once, as the final stage
+        frag = pr_body(request="Fix it", run_id="r1", factory="demo", summary="left out: e2e.",
+                       outputs="Changed x. Left out: e2e.", dirty=False)
+        self.assertNotIn("## Summary", frag)
+        self.assertIn("## Final stage\n\nChanged x. Left out: e2e.", frag)
+        for blank in (None, "", "  \n"):
+            self.assertEqual(pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", outputs=blank,
+                                     dirty=False),
+                             pr_body(request="Fix it", run_id="r1", factory="demo", summary="Done.", dirty=False))
 
 
 class Publish(TmpDirMixin, unittest.TestCase):
@@ -380,6 +403,53 @@ class Publish(TmpDirMixin, unittest.TestCase):
         self.assertEqual(self.run_status(), "done")
         self.assertEqual([e["repo"] for e in self.events("pr_opened")], ["acme/app"])
         self.assertEqual([e["repo"] for e in self.events("pr_failed")], ["acme/api"])
+
+    def test_blueprint_run_body_has_final_stage(self):
+        self.gh = FakeGitHub()
+        self.remotes = {"acme/app": make_remote(self, "acme-app")}
+        self.gh.remotes["acme/app"] = str(self.remotes["acme/app"])
+        blueprint = ("blueprint:\n  worker: foreman\n  start: {to: a}\n  stages:\n"
+                     "    a: {worker: foreman, prompt: do a, outputs: a result, to: b}\n"
+                     "    b: {worker: foreman, prompt: do b, outputs: a result, to: end}\n")
+        _, self.fake, self.store, settings = apply_tree(
+            self, make_tree(self.tmp, {"factory.yaml": MINIMAL_FACTORY + blueprint}),
+            {"repositories": {"acme/app": {"github": True}}}, github=self.gh, environ=TOKEN_ENV)
+        self.rt = Runtime(self.store, self.fake, settings, github=self.gh)
+        self.run_id = self.rt.start_run("demo", "Fix it")
+        self.branch = f"factory/{self.run_id}"
+        self.commit()
+        self.rt.advance("t1", "of-demo-foreman", to="b", outputs="A-OUT")
+        self.rt.advance("t1", "of-demo-foreman", to="end", outputs="B-OUT")
+        self.finish("Done.")
+        [create] = self.gh_calls("create_pr")
+        body = create[5]
+        self.assertIn("## Summary\n\nDone.", body)
+        self.assertIn("## Final stage\n\nB-OUT", body)
+        self.assertNotIn("A-OUT", body)
+
+    def test_no_blueprint_body_unchanged(self):
+        self.start()
+        self.commit()
+        self.finish()
+        [create] = self.gh_calls("create_pr")
+        self.assertEqual(create[5], pr_body(request="Fix the login page\nwith details", run_id=self.run_id,
+                                            factory="demo", summary="Fixed the page.", dirty=False))
+
+    def test_final_outputs_ignore_nested_scope(self):
+        self.start()
+
+        def put(run_id, rows_):
+            with self.store.tx() as c:
+                for scope, stage, out in rows_:
+                    c.execute("INSERT INTO visits (run_id, scope, stage, state, outputs) VALUES (?,?,?,?,?)",
+                              (run_id, scope, stage, "done", out))
+
+        put("r-root", [("", "plan", "ROOT-1"), ("", "build", "ROOT-2"), ("build", "inner", "NESTED")])
+        put("r-nested", [("build", "inner", "N-1"), ("build", "inner2", "N-2")])
+        with self.store.read() as c:
+            self.assertEqual(publish._final_outputs(c, "r-root"), "ROOT-2")
+            self.assertEqual(publish._final_outputs(c, "r-nested"), "N-2")
+            self.assertIsNone(publish._final_outputs(c, "r-none"))
 
 
 if __name__ == "__main__":

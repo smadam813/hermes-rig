@@ -26,10 +26,26 @@ def pr_title(request: str, run_id: str) -> str:
     return line if len(line) <= TITLE_LIMIT else line[:TITLE_LIMIT - 1] + "…"
 
 
-def pr_body(*, request: str, run_id: str, factory: str, summary: str | None, dirty: bool) -> str:
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").split()).casefold()
+
+
+def pr_body(*, request: str, run_id: str, factory: str, summary: str | None, outputs: str | None = None,
+            dirty: bool) -> str:
+    """The request, then the summary and/or the final stage's outputs (a text the other repeats is shown once),
+    the "Opened by" line, and a note when uncommitted changes were left behind."""
     parts = [(request or "").strip()] if (request or "").strip() else []
-    if summary:
+    s, o = _norm(summary), _norm(outputs)
+    show_summary, show_outputs = bool(s), bool(o)
+    if s and o:
+        if s in o:
+            show_summary = False
+        elif o in s:
+            show_outputs = False
+    if show_summary:
         parts += ["## Summary", summary.strip()]
+    if show_outputs:
+        parts += ["## Final stage", outputs.strip()]
     parts.append(f"---\nOpened by open-factory. Factory: {factory}. Run: {run_id}.")
     if dirty:
         parts.append("Uncommitted changes were left in the run's worktree and are not part of this pull request.")
@@ -60,7 +76,18 @@ def _summary(c, run_id: str) -> str | None:
     return json.loads(done["detail"]).get("summary") if done is not None else None
 
 
-def _attempt(github, run, row, summary: str | None) -> dict:
+def _final_outputs(c, run_id: str) -> str | None:
+    """What the run's last finished stage recorded, looking only at the run's own (first) scope so that a
+    stage inside a nested scope is not taken for the end of the run."""
+    first = one(c, "SELECT scope FROM visits WHERE run_id=? ORDER BY id LIMIT 1", run_id)
+    if first is None:
+        return None
+    last = one(c, "SELECT outputs FROM visits WHERE run_id=? AND state='done' AND scope IS ? "
+                  "AND TRIM(COALESCE(outputs, '')) != '' ORDER BY id DESC LIMIT 1", run_id, first["scope"])
+    return last["outputs"] if last is not None else None
+
+
+def _attempt(github, run, row, summary: str | None, outputs: str | None = None) -> dict:
     """Push and open the pull request for one row. Runs git and gh; returns the outcome, never raises a
     RepoError or GitHubError (their message, redacted, becomes the error)."""
     dirty = False
@@ -86,7 +113,7 @@ def _attempt(github, run, row, summary: str | None) -> dict:
                 url = github.create_pr(
                     row["repo"], branch=row["branch"], base=row["base"], title=pr_title(run["request"], run["id"]),
                     body=pr_body(request=run["request"], run_id=run["id"], factory=run["factory"], summary=summary,
-                                 dirty=dirty))
+                                 outputs=outputs, dirty=dirty))
             except GitHubError:
                 url = github.find_pr(row["repo"], row["branch"])   # another process opened it first
                 if url is None:
@@ -129,9 +156,10 @@ def publish_run(store, board, github, run_id: str, *, now: Callable[[], float],
         if not todo:
             return []
         summary, task = _summary(c, run_id), _final_task(c, run_id)
+        outputs = _final_outputs(c, run_id)
     out = []
     for row in todo:
-        result = _write(store, run, row, _attempt(github, run, row, summary), now())
+        result = _write(store, run, row, _attempt(github, run, row, summary, outputs), now())
         if result.pop("changed") and result["state"] == "opened" and task:   # store first, board second
             try:
                 board.comment(run["board"], task, f"Pull request: {result['url']}")

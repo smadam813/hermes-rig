@@ -223,7 +223,7 @@ refused with `fetch_failed` and nothing is started. The commit it started from i
 
 **When the run finishes** (`done`), the plugin pushes `factory/<run>` (never with force, and
 never anything else) and opens a pull request into the default branch, or finds the one that is
-already open. The title is the request's first line, cut to 72 characters. If the worker
+already open. The title is the request's first line, cut to 72 characters. The body is the request, the final task's summary, and, for a factory with a blueprint, what the last stage recorded as its outputs (under `Final stage`). If the worker
 committed nothing, there is nothing to push and the repository is marked skipped. Changes a
 worker left uncommitted are never committed for it: the pull request is opened for what was
 committed and `status` says that uncommitted changes remain in the worktree. Commits the worker
