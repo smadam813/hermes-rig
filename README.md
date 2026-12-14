@@ -428,3 +428,9 @@ repository's default branch, so set both. Listing a private repository is your d
 container has open internet access, so a worker could send out anything inside it, a clone
 included. Apart from that token, do not put private code or secrets in this rig without revisiting
 that decision.
+
+## Licence
+
+MIT; see `LICENSE`. The open-factory plugin (`plugin/open-factory`, its own repository) is MIT
+too. Warp's example factories in `factories/examples/` and their translations in
+`factories/examples-0.1/` keep their own MIT licence (the `LICENSE` in each folder).
