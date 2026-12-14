@@ -17,7 +17,7 @@
 - Hermes image, exactly: `nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761`. First use downloads about 1.2 GB.
 - Model `Qwen3.8-Flash-Next-oQ6e-mtp` at `http://host.docker.internal:8000/v1`; `context_length: 1000000`; `compression.threshold: 0.40`; `agent.reasoning_effort: xhigh`; `fallback_providers: []`.
 - Web UI published only as `127.0.0.1:9121` (container port 9120). Port 9120 on the Mac belongs to another project.
-- Do not read from at runtime, modify, stop, or share volumes or ports with `~/Developer/khadgar-infrastructure` or its containers (`khadgar-*`). Copying its firewall files once (Task 1) is the only contact.
+- Do not read from at runtime, modify, stop, or share volumes or ports with the owner's other Hermes project on this Mac or its containers. Copying its firewall files once (Task 1) is the only contact.
 - Nothing is installed on the Mac. Everything runs in containers. Never change oMLX's settings.
 - Plugin Python imports only: standard library, `jsonschema`, `referencing`, `ruamel.yaml`, and documented Hermes plugin APIs. No `import yaml`. No Hermes private modules (for example `hermes_cli.kanban_db`).
 - No domain assumptions in plugin code: no hardcoded worker, stage or factory names.
@@ -99,7 +99,7 @@ Expected: exits non-zero saying the stack is not running.
 
 - [ ] **Step 3: Create the firewall image**
 
-Copy `Dockerfile` and `firewall.sh` from `~/Developer/khadgar-infrastructure/images/firewall/` into `rig/firewall/`, then remove every `IMAGE_PORT` line and branch from `firewall.sh` (this rig has no image server). Keep everything else, including fail-closed ordering, the private-range REJECT list and the `/run/firewall-ready` marker.
+Copy `Dockerfile` and `firewall.sh` from the firewall folder of the owner's other Hermes project into `rig/firewall/`, then remove every `IMAGE_PORT` line and branch from `firewall.sh` (this rig has no image server). Keep everything else, including fail-closed ordering, the private-range REJECT list and the `/run/firewall-ready` marker.
 
 - [ ] **Step 4: Write `rig/config/`**
 
@@ -134,7 +134,7 @@ Expected: `docker compose ps` shows `firewall` healthy, `config-init` exited 0, 
 - [ ] **Step 7: Run the verification**
 
 Run: `sh rig/verify.sh`
-Expected: every line `PASS`, exit 0. Also `docker ps` still shows the `khadgar-*` containers running, untouched.
+Expected: every line `PASS`, exit 0. Also `docker ps` still shows the other project's containers running, untouched.
 
 - [ ] **Step 8: Confirm a model round trip through Hermes**
 

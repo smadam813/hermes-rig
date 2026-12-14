@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Everything in the step 2 and step 3 plans' Global Constraints still holds: the pinned image, the local model, no contact with `khadgar-*`, nothing installed on the Mac, secrets only in `.env`, no domain assumptions in plugin code (no hardcoded worker, stage, automation or schedule names).
+- Everything in the step 2 and step 3 plans' Global Constraints still holds: the pinned image, the local model, no contact with the owner's other Hermes project, nothing installed on the Mac, secrets only in `.env`, no domain assumptions in plugin code (no hardcoded worker, stage, automation or schedule names).
 - Plugin Python imports only: standard library, `jsonschema`, `referencing`, `ruamel.yaml`, and documented Hermes plugin APIs. No `import yaml`. No Hermes private modules, and no reading of Hermes's own files or databases (`state.db`, `kanban.db`, `cron/jobs.json`).
 - `board.py` stays the only module that runs the `hermes` command. That now includes `hermes cron`.
 - `judge.py` stays the only module that makes a network call.

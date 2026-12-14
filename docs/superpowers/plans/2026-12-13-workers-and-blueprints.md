@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Everything in the step 1 plan's Global Constraints still holds: the pinned image, the local model, `127.0.0.1:9121`, no contact with `khadgar-*`, nothing installed on the Mac, secrets only in `.env`.
+- Everything in the step 1 plan's Global Constraints still holds: the pinned image, the local model, `127.0.0.1:9121`, no contact with the owner's other Hermes project, nothing installed on the Mac, secrets only in `.env`.
 - Plugin Python imports only: standard library, `jsonschema`, `referencing`, `ruamel.yaml`, and documented Hermes plugin APIs. No `import yaml`. No Hermes private modules (for example `hermes_cli.kanban_db`, `tools.kanban_tools`).
 - The board is reached only by running `hermes kanban …` and `hermes profile …` as subprocesses, and only from `board.py`. Git is run only from `repos.py`.
 - No domain assumptions in plugin code: no hardcoded worker, stage, gate or factory names.

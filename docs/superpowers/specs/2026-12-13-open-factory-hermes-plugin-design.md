@@ -82,13 +82,13 @@ From the environment:
 - Hermes official image `nousresearch/hermes-agent` (arm64 available), state under
   `/opt/data`, PID 1 is s6-overlay; do not override the entrypoint.
 - Open Factory Spec is v0.1 and may change. Vendor its JSON Schemas at a pinned commit.
-- The owner already runs a sealed Hermes on this Mac (`~/Developer/khadgar-infrastructure`).
+- The owner already runs a sealed Hermes on this Mac, in a separate project.
   Its model settings are proven with this model and are reused. Its infrastructure
   pattern is not copied wholesale; the owner asked for a better setup where one exists
   (section 6). This project must not depend on, modify, stop, or share volumes or ports
   with that project.
-- Hermes version (owner's decision): the latest stable release, not the version Khadgar
-  runs. Today that is **v1.0.3** (released 2026-12-12; `stable` and `latest` point to
+- Hermes version (owner's decision): the latest stable release, not the version that other
+  project runs. Today that is **v1.0.3** (released 2026-12-12; `stable` and `latest` point to
   it), pinned as `nousresearch/hermes-agent:v1.0.3@sha256:a573bcc2879965f535d2f4be4dae7165df041f162872afde5ad5d87064682761`.
   Not release candidates or `main`. The image is not on this machine yet: the first
   start downloads about 1.2 GB. Upgrading later is a deliberate edit of the pin.
@@ -157,7 +157,7 @@ Owner's decision: workers keep general internet access, because research is a
 legitimate part of factory work (looking things up, reading documentation, fetching
 packages). What they must not reach is the home network or the Mac.
 
-This is the rule Khadgar's setup already enforces, and its mechanism is reused because
+This is the rule the owner's other setup already enforces, and its mechanism is reused because
 it is proven on this machine and transparent to every tool (no proxy settings that some
 programs ignore):
 
@@ -170,10 +170,10 @@ programs ignore):
 - **`hermes`** shares the firewall's network. Its model `base_url` is
   `http://host.docker.internal:8000/v1`.
 - The web UI is published by the firewall service to this Mac only, on
-  `127.0.0.1:9121` (Khadgar holds 9120).
+  `127.0.0.1:9121` (the other project holds 9120).
 
 The firewall's files are copied into this repository (`rig/firewall/`); nothing is
-shared with the Khadgar project.
+shared with the other project.
 
 What still protects the Mac with open internet: the container holds no credentials,
 mounts nothing from the Mac except the plugin and factory folders read-only, and cannot
@@ -185,7 +185,7 @@ in it without revisiting this.
 ### Other services and storage
 
 - **`config-init`** — one-shot container that copies `rig/config/` (read-only) into the
-  data volume at every start. Kept from Khadgar's design because Hermes rewrites and
+  data volume at every start. Kept from the other project's design because Hermes rewrites and
   re-owns its config files; copying keeps this repository the source of truth for the
   root config without mounting host files into Hermes.
 - **`hermes`** — the pinned image, command `gateway run`, with a health check and a
